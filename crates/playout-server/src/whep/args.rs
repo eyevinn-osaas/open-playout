@@ -226,6 +226,18 @@ impl WhepArgs {
         })
     }
 
+    /// Without `MONITOR_SRT_VIEW_URL`, offers the receiving side of an SRT Splice style output
+    /// address (`streamid=#!::...,m=publish` becomes `m=request`) on the monitor page.
+    pub fn default_srt_view_url(&mut self, srt_uri: &str) {
+        if self
+            .monitor_srt_view_url
+            .as_deref()
+            .is_none_or(str::is_empty)
+        {
+            self.monitor_srt_view_url = derive_srt_view_url(srt_uri);
+        }
+    }
+
     /// Everything `control::serve` needs; `None` when the monitor is disabled.
     pub fn wiring(
         &self,
@@ -238,6 +250,62 @@ impl WhepArgs {
             monitor,
         }))
     }
+}
+
+fn pct_decode(s: &str) -> String {
+    let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'%' && i + 2 < b.len() {
+            if let Ok(v) = u8::from_str_radix(&s[i + 1..i + 3], 16) {
+                out.push(v);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(b[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn pct_encode(s: &str) -> String {
+    s.bytes()
+        .map(|c| match c {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => {
+                (c as char).to_string()
+            }
+            _ => format!("%{c:02X}"),
+        })
+        .collect()
+}
+
+/// The receiving side of an SRT Splice output address: same host, port and parameters, with the
+/// stream id direction `m=publish` flipped to `m=request`. `None` for other addresses.
+pub(crate) fn derive_srt_view_url(srt_uri: &str) -> Option<String> {
+    let (base, query) = srt_uri.split_once('?')?;
+    let mut found = false;
+    let params: Vec<String> = query
+        .split('&')
+        .filter(|p| !p.is_empty())
+        .map(|p| match p.split_once('=') {
+            Some(("streamid", v)) => {
+                let id = pct_decode(v);
+                if id.starts_with("#!::") && id.contains("m=publish") {
+                    found = true;
+                    format!(
+                        "streamid={}",
+                        pct_encode(&id.replace("m=publish", "m=request"))
+                    )
+                } else {
+                    p.to_string()
+                }
+            }
+            _ => p.to_string(),
+        })
+        .collect();
+    found.then(|| format!("{base}?{}", params.join("&")))
 }
 
 /// `stun:`/`turn:`/`turns:` + `host[:port]` + optional `?transport=udp|tcp`.
@@ -268,7 +336,7 @@ fn valid_ice_url(u: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{valid_ice_url, WhepArgs};
+    use super::{derive_srt_view_url, valid_ice_url, WhepArgs};
     use clap::Parser;
 
     #[derive(Parser)]
@@ -312,6 +380,26 @@ mod tests {
         let mut mixed_off = mixed.to_vec();
         mixed_off.extend(["--whep-turn-allow-udp", "false"]);
         assert!(!cfg(&mixed_off).unwrap().ice.allow_udp);
+    }
+
+    #[test]
+    fn splice_publish_address_maps_to_the_request_side() {
+        let u = "srt://h.example:30055?streamid=%23!%3A%3Ar%3Dabc%2Cm%3Dpublish&latency=300";
+        assert_eq!(
+            derive_srt_view_url(u).as_deref(),
+            Some("srt://h.example:30055?streamid=%23%21%3A%3Ar%3Dabc%2Cm%3Drequest&latency=300")
+        );
+        // plain stream ids and addresses without a stream id are not guessed at
+        assert_eq!(derive_srt_view_url("srt://h:1?streamid=plain"), None);
+        assert_eq!(derive_srt_view_url("srt://h:1"), None);
+        let mut w = W::try_parse_from(["x"]).unwrap().w;
+        w.default_srt_view_url(u);
+        assert!(w.monitor_srt_view_url.unwrap().contains("m%3Drequest"));
+        let mut set = W::try_parse_from(["x", "--monitor-srt-view-url", "srt://custom:1"])
+            .unwrap()
+            .w;
+        set.default_srt_view_url(u);
+        assert_eq!(set.monitor_srt_view_url.as_deref(), Some("srt://custom:1"));
     }
 
     #[test]

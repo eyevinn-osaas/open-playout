@@ -207,7 +207,7 @@ async fn run(cli: Cli) -> Result<i32> {
             tams_url,
             osc_service_id,
             control,
-            whep,
+            mut whep,
         } => {
             if video_bitrate == 0 || audio_bitrate == 0 {
                 bail!("bitrates must be > 0");
@@ -288,6 +288,7 @@ async fn run(cli: Cli) -> Result<i32> {
             )
             .context("starting scheduler driver")?;
             // HTTP control API. A bind failure must not stop the output.
+            whep.default_srt_view_url(&srt_uri);
             let whep_wiring = whep.wiring(playout.monitor(), whep_shims)?;
             let http_args = control.clone();
             let ctl = Arc::new(controller);
