@@ -1,4 +1,7 @@
 //! playout-server: CLI entry point. Milestone 1 provides the `play` subcommand.
+// Newer clippy suggests std APIs newer than our MSRV (1.87).
+#![allow(unknown_lints)]
+#![allow(clippy::manual_is_multiple_of, clippy::chunks_exact_to_as_chunks)]
 
 mod control;
 mod resolver;

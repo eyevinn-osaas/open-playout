@@ -23,7 +23,8 @@ NOHRD = "aud=1:force-cfr=1:colorprim=bt709:transfer=bt709:colormatrix=bt709:rang
 
 def run_gate(ts_path, out, extra=(), env=None):
     jp = ts_path + ".json"
-    e = dict(os.environ, **(env or {}))
+    # The cases pick --strict themselves; do not inherit CI's QG_STRICT=1 (it would fail the degraded case).
+    e = dict(os.environ, QG_STRICT="0", **(env or {}))
     r = subprocess.run([sys.executable, "-I", GATE, ts_path, "--json", jp, "--text", ts_path + ".txt", "--quiet", *extra], capture_output=True, text=True, env=e)
     if r.returncode not in (0, 1):
         raise RuntimeError(f"gate crashed (rc={r.returncode}): {r.stderr[-800:]}")

@@ -25,6 +25,7 @@ gstreamer-mpegts-sys = { version = "0.23", features = ["v1_20"] }
 
 [dev-dependencies]
 tempfile = "3"
+tracing-subscriber.workspace = true
 
 [features]
 # Fault injection for the isolation tests (PLAYOUT_MONITOR_FAULT); always on in debug builds, never in release images.

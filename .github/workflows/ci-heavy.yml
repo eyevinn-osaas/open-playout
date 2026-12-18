@@ -1,0 +1,90 @@
+# Slow suites: real-decode segment tests and the broadcast quality gate (docs/quality-gate.md).
+# Not run on every push: nightly, on release tags, on demand, and on PRs that touch the media path.
+name: ci-heavy
+
+on:
+  schedule:
+    - cron: "17 3 * * *"
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - "crates/playout-pipeline/**"
+      - "tests/quality/**"
+      - "scripts/e2e-m1.sh"
+      - ".github/workflows/ci-heavy.yml"
+
+concurrency:
+  group: ci-heavy-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  TSDUCK_VERSION: 3.46-5001
+
+jobs:
+  segments:
+    name: segment decode tests (real GStreamer)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install GStreamer development packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev libgstreamer-plugins-bad1.0-dev \
+            gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-plugins-ugly \
+            gstreamer1.0-libav gstreamer1.0-nice gstreamer1.0-tools libsrt-openssl-dev libnice-dev pkg-config
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test -p playout-pipeline --test segments
+
+  quality-gate:
+    name: quality gate (TR 101 290, H.264, R128, SCTE-35)
+    runs-on: ubuntu-latest
+    needs: segments
+    env:
+      QG_STRICT: "1"            # a missing tool (SKIPPED check) fails the job instead of degrading silently
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install GStreamer, SRT tools, ffmpeg
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev libgstreamer-plugins-bad1.0-dev \
+            gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-plugins-ugly \
+            gstreamer1.0-libav gstreamer1.0-nice gstreamer1.0-tools libsrt-openssl-dev libnice-dev pkg-config \
+            srt-tools ffmpeg lsof python3
+      - name: Install TSDuck (not in apt; official .deb from GitHub releases)
+        run: |
+          curl -fsSL -o /tmp/tsduck.deb \
+            "https://github.com/tsduck/tsduck/releases/download/v${TSDUCK_VERSION}/tsduck_${TSDUCK_VERSION}.ubuntu24_amd64.deb"
+          sudo apt-get install -y /tmp/tsduck.deb
+          tsanalyze --version
+      - name: Overlay plugin diagnostics
+        run: |
+          gst-inspect-1.0 timeoverlay >/dev/null 2>&1 && echo "timeoverlay: ok" || { echo "timeoverlay: MISSING"; apt-cache search pango | grep -i gst || true; }
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build -p playout-server
+      - name: Gate self-test (golden stream passes, ~40 broken streams fail for the right reason)
+        run: scripts/e2e-m1.sh quality-selftest
+      - name: M1 end-to-end + quality gate on the real server output
+        run: scripts/e2e-m1.sh all quality
+      - name: Publish quality report
+        if: always()
+        run: |
+          [ -f target/e2e/quality.md ] && cat target/e2e/quality.md >> "$GITHUB_STEP_SUMMARY" || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: quality-gate-reports
+          path: |
+            target/e2e/quality.json
+            target/e2e/quality.txt
+            target/e2e/quality.md
+            target/e2e/*.report
+            target/e2e/*.server.log
+            target/e2e/quality-selftest/*.txt
+          if-no-files-found: ignore

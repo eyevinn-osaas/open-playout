@@ -2,6 +2,9 @@
 //! MPEG-TS segments (1280x720@25 H.264 + AAC 48 kHz) generated with videotestsrc /
 //! audiotestsrc. Frame-exactness is proven by comparing decoded frame hashes against a
 //! reference decode of the same segments; continuity by analysing the produced TS.
+// Newer clippy suggests std APIs newer than our MSRV (1.87).
+#![allow(unknown_lints)]
+#![allow(clippy::manual_is_multiple_of, clippy::chunks_exact_to_as_chunks)]
 
 use gstreamer as gst;
 use gstreamer::prelude::*;
@@ -29,6 +32,14 @@ fn init() {
     std::env::set_var("NO_PROXY", "127.0.0.1,localhost");
     std::env::set_var("no_proxy", "127.0.0.1,localhost");
     gst::init().unwrap();
+    // Engine warnings/errors (e.g. why a segment was filled) show up in the output of failing tests.
+    let _ = tracing_subscriber::fmt()
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::try_from_default_env()
+                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("warn")),
+        )
+        .with_test_writer()
+        .try_init();
 }
 
 /// Engine tests run one at a time: each runs a real-time 720p encoder.
@@ -1141,9 +1152,14 @@ fn expired_presigned_urls_are_refreshed_through_the_resolver() {
     .unwrap();
     let d = drain(&dec);
     let got: Vec<u64> = d.frames.iter().map(frame_hash).collect();
-    assert_eq!(got, reference(2));
-    assert_eq!(calls.load(Ordering::Acquire), 2);
     let st = status.snapshot();
+    assert!(
+        got == reference(2),
+        "frames differ (got {}): calls={} status={st:?}",
+        got.len(),
+        calls.load(Ordering::Acquire)
+    );
+    assert_eq!(calls.load(Ordering::Acquire), 2);
     assert_eq!(st.segments_failed + st.fill_video_frames, 0, "{st:?}");
 }
 
@@ -1422,6 +1438,12 @@ fn cut_and_take_land_on_the_announced_frame() {
         "b started {b_start}, announced {cut_at}"
     );
     wait_for(20, "b 1 s", || ctl.view().now_ns >= b_start + SEC);
+    // d enters the pre-roll window when b goes on air; a take is only warm once it is open.
+    wait_for(20, "d ready", || {
+        ctl.events_since(0)
+            .iter()
+            .any(|e| e.kind == "item_ready" && e.item_id.as_deref() == Some("d"))
+    });
     let take = w.rt.block_on(ctl.take("d", Some(rev))).unwrap();
     let take_at = take.expected_at_ns.expect("warm take knows its time");
     wait_for(30, "finished", || run.playout.is_finished());

@@ -3,6 +3,9 @@
 //! equal to the PTS of an IDR that was forced on exactly that frame by an upstream force-key-unit.
 //!
 //! The graph mirrors `program.rs` encoder/muxer settings but runs from videotestsrc/audiotestsrc.
+// Newer clippy suggests std APIs newer than our MSRV (1.87).
+#![allow(unknown_lints)]
+#![allow(clippy::manual_is_multiple_of, clippy::chunks_exact_to_as_chunks)]
 
 use gstreamer as gst;
 use gstreamer::glib::translate::from_glib_full;

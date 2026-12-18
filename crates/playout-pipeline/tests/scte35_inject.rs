@@ -2,6 +2,9 @@
 //! the section must land on the SCTE PID (stream_type 0x86 + CUEI) with `pts_time + pts_adjustment`
 //! equal to the PTS of an IDR access unit on exactly the splice frame, even though that frame is off
 //! the encoder's natural GOP grid and comes after a fill.
+// Newer clippy suggests std APIs newer than our MSRV (1.87).
+#![allow(unknown_lints)]
+#![allow(clippy::manual_is_multiple_of, clippy::chunks_exact_to_as_chunks)]
 
 use playout_core::scte35::{CueDecision, SpliceKind};
 use playout_pipeline::format::ProgramFormat;

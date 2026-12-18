@@ -177,7 +177,7 @@ scenario_quality() {
 }
 
 scenario_quality_selftest() {
-  python3 -I "$ROOT/tests/quality/selftest.py" --out "$OUT/quality-selftest" | tail -n 8 || fail "gate self-test failed"
+  python3 -I "$ROOT/tests/quality/selftest.py" --out "$OUT/quality-selftest" | tail -n 80 || fail "gate self-test failed"
   [[ ${PIPESTATUS[0]} -eq 0 ]] || fail "gate self-test failed (see output above)"
 }
 

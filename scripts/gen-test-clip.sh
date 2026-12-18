@@ -11,6 +11,14 @@ secs="${2:-10}"
 freq="${3:-440}"
 overlay=()
 [[ -n "${LABEL:-}" ]] && overlay=(! textoverlay text="$LABEL" halignment=center valignment=top font-desc="Sans Bold 56")
+# Burned-in frame counter; skipped (cosmetic) when the pango plugin is not installed.
+counter=()
+if gst-inspect-1.0 timeoverlay >/dev/null 2>&1; then
+  counter=(! timeoverlay time-mode=buffer-count halignment=center valignment=center font-desc="Sans Bold 72")
+else
+  echo "warning: timeoverlay not available, clip has no frame counter" >&2
+  overlay=()
+fi
 W="${WIDTH:-1280}"; H="${HEIGHT:-720}"
 vframes=$((secs * 25))
 abufs=$(( secs * 48000 / 1024 ))   # 1024 samples per audio buffer
@@ -19,7 +27,7 @@ gst-launch-1.0 -q \
   videotestsrc pattern="${PATTERN:-smpte}" num-buffers="$vframes" is-live=false \
     ! "video/x-raw,width=$W,height=$H,framerate=25/1,format=I420" \
     ${overlay[@]+"${overlay[@]}"} \
-    ! timeoverlay time-mode=buffer-count halignment=center valignment=center font-desc="Sans Bold 72" \
+    ${counter[@]+"${counter[@]}"} \
     ! x264enc bitrate=3000 key-int-max=25 bframes=0 tune=zerolatency speed-preset=veryfast \
     ! "video/x-h264,profile=main" ! h264parse ! queue ! mux. \
   audiotestsrc wave=sine freq="$freq" volume="${VOLUME:-0.3}" samplesperbuffer=1024 num-buffers="$abufs" is-live=false \

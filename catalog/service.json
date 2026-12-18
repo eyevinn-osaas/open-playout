@@ -220,7 +220,7 @@
         "true",
         "false"
       ],
-      "description": "Relay-only: also use udp turn: URLs (needed for a UDP-only TURN server such as uTURN), default false",
+      "description": "Relay-only: also use udp turn: URLs (needed for a UDP-only TURN server such as uTURN), default true",
       "extendedDescription": "Requires outbound UDP from the container (no inbound UDP is needed). Not verified in a real browser through OSC."
     },
     {

@@ -223,6 +223,7 @@ impl<R: ClipResolver> SchedulerDriver<R> {
             pending: HashMap::new(),
             next_request: 1,
             expected_start: HashMap::new(),
+            preloading: HashMap::new(),
             last_now: i64::MIN,
             origin_unix_ns: 0,
             ended: false,
@@ -476,6 +477,8 @@ struct Driver<R: ClipResolver> {
     next_request: u64,
     /// Scheduled start of slots that are not yet reported on air (for the measured error).
     expected_start: HashMap<u64, i64>,
+    /// Item of each slot being pre-loaded (for the `item_ready` event).
+    preloading: HashMap<u64, String>,
     last_now: i64,
     origin_unix_ns: i64,
     ended: bool,
@@ -601,8 +604,17 @@ impl<R: ClipResolver> Driver<R> {
                 return true;
             }
             Msg::Engine(EngineEvent::Prepared { seq, result }) => {
+                let item = self.preloading.remove(&seq);
                 let outcome = match result {
-                    Ok(duration_ns) => ResolveOutcome::Ready { duration_ns },
+                    Ok(duration_ns) => {
+                        self.push_event(
+                            "item_ready",
+                            now,
+                            item,
+                            serde_json::json!({ "seq": seq, "duration_ns": duration_ns }),
+                        );
+                        ResolveOutcome::Ready { duration_ns }
+                    }
                     Err(reason) => ResolveOutcome::Failed { reason },
                 };
                 self.dispatch(now, Event::Resolved { seq, outcome });
@@ -888,6 +900,7 @@ impl<R: ClipResolver> Driver<R> {
 
     /// Opens the slot's clip on the engine's worker thread.
     fn preload(&mut self, seq: u64, item_id: &str, index: usize) {
+        self.preloading.insert(seq, item_id.to_string());
         let Some(item) = self
             .sched
             .as_ref()

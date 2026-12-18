@@ -135,8 +135,8 @@ with static credentials or a TURN REST secret (`WHEP_TURN_SECRET`). In relay-onl
 contain only relay candidates and the server needs no UDP port at all. `turns:` is handled by an in-process TLS shim
 because libnice does not speak real TLS to TURN servers (see the ADR).
 
-If the only TURN server available is UDP-only (for example the OSC uTURN block), set `WHEP_TURN_ALLOW_UDP=true`
-(default `false`) together with the relay policy and a `turn:host:port?transport=udp` URL. The server's own
+If the only TURN server available is UDP-only (for example the OSC uTURN block), `WHEP_TURN_ALLOW_UDP`
+(default `true`; set `false` to drop UDP URLs on the server side) works together with the relay policy and a `turn:host:port?transport=udp` URL. The server's own
 webrtcbin then allocates over UDP from a normal host-interface socket (the loopback-only local address used for
 TCP/TLS forwarding is not forced for UDP), still gathers and answers only relay candidates, and `turn_protocols` /
 `selected_pair.relay_protocol` in `GET /monitor/status` report `udp`. Mixed udp/tcp/tls lists work. This needs

@@ -78,7 +78,7 @@ only validates, sets block defaults for the two `PLAYOUT_ALLOW_EMPTY`/`PLAYOUT_I
 | `WHEP_TURN_SECRET` | unset | **yes** | TURN REST shared secret (wins over static creds) |
 | `WHEP_TURN_CRED_TTL_S` | `3600` | no | REST credential lifetime |
 | `WHEP_TURN_USER_LABEL` | `playout` | no | REST username label |
-| `WHEP_TURN_ALLOW_UDP` | `false` | no | Relay-only: also use `turn:h:port?transport=udp` (or no `transport`) URLs for the server's own webrtcbin, for UDP-only TURN servers (e.g. OSC uTURN). Needs **outbound UDP** from the container; startup fails when relay policy is set with only UDP URLs and this is `false` |
+| `WHEP_TURN_ALLOW_UDP` | `true` | no | Relay-only: also use `turn:h:port?transport=udp` (or no `transport`) URLs for the server's own webrtcbin, for UDP-only TURN servers (e.g. OSC uTURN). Needs **outbound UDP** from the container; startup fails when relay policy is set with only UDP URLs and this is set to `false` |
 | `WHEP_TURN_CA_FILE` | unset | no | Extra PEM CA for `turns:` (needs a mounted file) |
 | `WHEP_STUN_URLS` | unset | no | `stun:` URLs (UDP; useless in relay-only) |
 | `WHEP_MAX_VIEWERS` | `4` | no | 1..=50 |

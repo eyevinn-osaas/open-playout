@@ -92,9 +92,9 @@ Cues are re-derived when an edit changes the frozen window.
   TCP or TLS to a TURN server (`turn:host:3478?transport=tcp`, `turns:host:5349?transport=tcp`). TURN REST
   credentials are minted per session. Because libnice cannot do real TLS to a TURN server, `turns:` goes through an
   in-process loopback TLS shim that verifies the server certificate.
-- Opt-in `WHEP_TURN_ALLOW_UDP=true` (relay policy): `turn:` UDP URLs are kept and handed to the server's webrtcbin, so
+- `WHEP_TURN_ALLOW_UDP` (default `true`; relay policy): `turn:` UDP URLs are kept and handed to the server's webrtcbin, so
   libnice allocates over UDP from a host-interface socket (needs outbound UDP, no inbound; the loopback-only local
-  address is then not forced). Default off: UDP URLs are dropped server side as before. Not verified in a browser via OSC.
+  address is then not forced). With `false`, UDP URLs are dropped server side. Not verified in a browser via OSC.
 - Known gap: ICE restart is not supported (501).
 
 ## Process lifecycle

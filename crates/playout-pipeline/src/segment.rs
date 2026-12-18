@@ -384,6 +384,10 @@ struct Ctl {
     blocked: AtomicI32,
     /// Streams found in the segment being decoded.
     branches: AtomicI32,
+    /// Audio/video streams decodebin3 will expose for the segment (-1 = not known yet).
+    expected: AtomicI32,
+    /// Branches whose appsink has seen EOS.
+    branches_eos: AtomicI32,
     first_segment_done: AtomicBool,
     last_activity: Mutex<Instant>,
 }
@@ -478,6 +482,8 @@ pub fn open_clip_with(
         error: error.clone(),
         blocked: AtomicI32::new(0),
         branches: AtomicI32::new(0),
+        expected: AtomicI32::new(-1),
+        branches_eos: AtomicI32::new(0),
         first_segment_done: AtomicBool::new(false),
         last_activity: Mutex::new(Instant::now()),
     });
@@ -892,6 +898,8 @@ fn decode_segment(
     raw.video_min = raw.video_min.map(|m| align_pts_to_expected(m, expected));
     raw.audio_min = raw.audio_min.map(|m| align_pts_to_expected(m, expected));
     ctl.branches.store(0, Ordering::Release);
+    ctl.expected.store(-1, Ordering::Release);
+    ctl.branches_eos.store(0, Ordering::Release);
 
     let pipeline = gst::Pipeline::new();
     let src = mk("appsrc")?;
@@ -905,7 +913,11 @@ fn decode_segment(
     src.set_property_from_str("format", "bytes");
     src.set_property_from_str("stream-type", "stream");
     src.set_property("max-bytes", 0u64);
-    let dec = mk("decodebin3")?;
+    // Classic `decodebin`, not `decodebin3`: decodebin3 auto-selects the streams whose parser pad
+    // exists when the first collection arrives (audio, typically) and ignores a later
+    // SelectStreams once the input has ended, so the video pad was sometimes never exposed.
+    // `decodebin` exposes every stream and signals `no-more-pads` deterministically.
+    let dec = mk("decodebin")?;
     pipeline.add_many([&src, &dec]).map_err(|e| e.to_string())?;
     src.link(&dec).map_err(|e| e.to_string())?;
 
@@ -914,6 +926,25 @@ fn decode_segment(
     let range = seg.object_range_ns;
     let (v2, a2, ctl2) = (v.clone(), a.clone(), ctl.clone());
     let pipeline_weak = pipeline.downgrade();
+    let trace: Arc<Mutex<Vec<String>>> = Arc::default();
+    let t0 = Instant::now();
+    let trace_pad = trace.clone();
+    let (video_seen, audio_seen) = (
+        Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        Arc::new(std::sync::atomic::AtomicBool::new(false)),
+    );
+    {
+        let ctl_nmp = ctl.clone();
+        let trace_nmp = trace.clone();
+        dec.connect_no_more_pads(move |_| {
+            let n = ctl_nmp.branches.load(Ordering::Acquire);
+            trace_nmp.lock().unwrap().push(format!(
+                "+{}ms no-more-pads branches={n}",
+                t0.elapsed().as_millis()
+            ));
+            ctl_nmp.expected.store(n, Ordering::Release);
+        });
+    }
     dec.connect_pad_added(move |_, pad| {
         let Some(pipeline) = pipeline_weak.upgrade() else {
             return;
@@ -923,7 +954,22 @@ fn decode_segment(
             .or_else(|| Some(pad.query_caps(None)))
             .and_then(|c| c.structure(0).map(|s| s.name().to_string()))
             .unwrap_or_default();
-        let res = if name.starts_with("video/") {
+        trace_pad.lock().unwrap().push(format!(
+            "+{}ms pad-added {} {name}",
+            t0.elapsed().as_millis(),
+            pad.name()
+        ));
+        // Only the first video and the first audio stream are played.
+        let first_of_kind = if name.starts_with("video/") {
+            !video_seen.swap(true, Ordering::AcqRel)
+        } else if name.starts_with("audio/") {
+            !audio_seen.swap(true, Ordering::AcqRel)
+        } else {
+            false
+        };
+        let res = if !first_of_kind {
+            Ok(())
+        } else if name.starts_with("video/") {
             add_video_branch(
                 &pipeline,
                 pad,
@@ -964,6 +1010,7 @@ fn decode_segment(
             .map_err(|e| format!("cannot feed decoder: {e}"))?;
         let _ = appsrc.end_of_stream();
         let bus = pipeline.bus().ok_or("no bus")?;
+        let mut eos_seen = false;
         loop {
             if ctl.stop.load(Ordering::Acquire) {
                 return Err("stopped".into());
@@ -976,7 +1023,24 @@ fn decode_segment(
                 &[gst::MessageType::Error, gst::MessageType::Eos],
             ) {
                 match m.view() {
-                    gst::MessageView::Eos(_) => return Ok(()),
+                    gst::MessageView::Eos(_) => {
+                        eos_seen = true;
+                        trace
+                            .lock()
+                            .unwrap()
+                            .push(format!("+{}ms bus-eos", t0.elapsed().as_millis()));
+                        let (exp, got) = (
+                            ctl.expected.load(Ordering::Acquire),
+                            ctl.branches_eos.load(Ordering::Acquire),
+                        );
+                        if exp > got {
+                            tracing::warn!(
+                                expected = exp,
+                                drained = got,
+                                "pipeline EOS before every stream was exposed and drained; waiting"
+                            );
+                        }
+                    }
                     gst::MessageView::Error(e) => {
                         return Err(format!(
                             "decode error: {} ({})",
@@ -987,6 +1051,19 @@ fn decode_segment(
                     _ => {}
                 }
             }
+            // The pipeline posts EOS as soon as every sink *added so far* is at EOS. The
+            // sinks are added dynamically (one per stream, as decodebin3 exposes its pads),
+            // so a stream exposed late (the video pad often is) can be missing from that
+            // count: the segment is only complete when every expected stream has drained.
+            let expected = ctl.expected.load(Ordering::Acquire);
+            if expected >= 0 {
+                if ctl.branches_eos.load(Ordering::Acquire) >= expected {
+                    return Ok(());
+                }
+            } else if eos_seen {
+                // No stream collection was ever announced (not decodable media).
+                return Ok(());
+            }
             // Fail fast when the data holds no stream at all (not MPEG-TS, empty).
             let limit = if ctl.branches.load(Ordering::Acquire) == 0 {
                 job.stall.min(NO_STREAM_TIMEOUT)
@@ -996,6 +1073,14 @@ fn decode_segment(
             if ctl.blocked.load(Ordering::Acquire) == 0
                 && ctl.last_activity.lock().unwrap().elapsed() > limit
             {
+                tracing::warn!(
+                    expected = expected,
+                    drained = ctl.branches_eos.load(Ordering::Acquire),
+                    branches = ctl.branches.load(Ordering::Acquire),
+                    eos_seen,
+                    trace = ?trace.lock().unwrap(),
+                    "decoder stalled"
+                );
                 return Err(if limit == NO_STREAM_TIMEOUT {
                     "no media stream found in segment".into()
                 } else {
@@ -1014,6 +1099,17 @@ fn decode_segment(
     let af = a.lock().unwrap().seg_samples;
     if vf == 0 && af == 0 {
         return Err("no decodable media in segment".into());
+    }
+    if vf == 0 || af == 0 {
+        tracing::warn!(
+            object_id = %seg.object_id,
+            video_frames = vf,
+            audio_samples = af,
+            expected_streams = ctl.expected.load(Ordering::Acquire),
+            drained_streams = ctl.branches_eos.load(Ordering::Acquire),
+            trace = ?trace.lock().unwrap(),
+            "segment decoded without video or without audio; the missing part is filled"
+        );
     }
     Ok(())
 }
@@ -1042,8 +1138,12 @@ fn add_video_branch(
     let mut delta: Option<i64> = None;
     let label = out.lock().unwrap().label.clone();
     let ctl_cb = ctl.clone();
+    let ctl_eos = ctl.clone();
     sink.set_callbacks(
         gst_app::AppSinkCallbacks::builder()
+            .eos(move |_| {
+                ctl_eos.branches_eos.fetch_add(1, Ordering::AcqRel);
+            })
             .new_sample(move |s| {
                 let sample = s.pull_sample().map_err(|_| gst::FlowError::Eos)?;
                 if !checked {
@@ -1116,8 +1216,12 @@ fn add_audio_branch(
     // Object range expressed as clip-relative sample limits.
     let limit = range.map(|(r0, r1)| (tl.sample_at(r0 + ts_offset), tl.sample_at(r1 + ts_offset)));
     let ctl_cb = ctl.clone();
+    let ctl_eos = ctl.clone();
     sink.set_callbacks(
         gst_app::AppSinkCallbacks::builder()
+            .eos(move |_| {
+                ctl_eos.branches_eos.fetch_add(1, Ordering::AcqRel);
+            })
             .new_sample(move |s| {
                 let sample = s.pull_sample().map_err(|_| gst::FlowError::Eos)?;
                 if !checked {
@@ -1367,6 +1471,8 @@ pub fn open_live_clip(
         error: error.clone(),
         blocked: AtomicI32::new(0),
         branches: AtomicI32::new(0),
+        expected: AtomicI32::new(-1),
+        branches_eos: AtomicI32::new(0),
         first_segment_done: AtomicBool::new(false),
         last_activity: Mutex::new(Instant::now()),
     });

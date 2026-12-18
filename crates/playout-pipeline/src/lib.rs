@@ -7,6 +7,9 @@
 //! * [`SegmentClip`]: plays TAMS segments (HTTP, presigned URLs).
 //! * [`SchedulerDriver`] / [`PlayoutController`]: run the `playout-core` scheduler against a
 //!   commanded [`Playout`] and expose the control surface (M3).
+// Newer clippy suggests `is_multiple_of` / `as_chunks`, which need a newer Rust than our MSRV (1.87).
+#![allow(unknown_lints)]
+#![allow(clippy::manual_is_multiple_of, clippy::chunks_exact_to_as_chunks)]
 
 pub mod clip;
 pub mod driver;

@@ -934,6 +934,7 @@ def w17(c):
     env = c.turn.server_env("udp")
     pl = os.path.join(c.d, "pl.json")
     json.dump(L.playlist("v", [L.item("x", "http://127.0.0.1:1", "A", 0, 5)]), open(pl, "w"))
+    env["WHEP_TURN_ALLOW_UDP"] = "false"  # the default is true; the first run checks the explicit opt-out
     e = {k: v for k, v in os.environ.items() if not k.startswith("WHEP_")}
     e.update({"HTTP_PORT": str(L.free_port()), "TAMS_URL": "http://127.0.0.1:1", "TAMS_AUTH_MODE": "none"})
     e.update(env)

@@ -371,7 +371,9 @@ mod tests {
         let upstream = echo_server(&server_pki).await;
         let ca = TempPem::new(&other_pki.ca_pem); // does not sign the server cert
         let url = format!("turns:localhost:{upstream}?transport=tcp");
-        let shims = TlsShims::start(&[url.clone()], Some(&ca.0)).await.unwrap();
+        let shims = TlsShims::start(std::slice::from_ref(&url), Some(&ca.0))
+            .await
+            .unwrap();
         let port = shim_port(&shims, &url);
         let mut c = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
         let _ = c.write_all(b"plaintext that must not be echoed").await;
@@ -428,7 +430,7 @@ mod tests {
         let dp = dead.local_addr().unwrap().port();
         drop(dead);
         let url = format!("turn:127.0.0.1:{dp}?transport=tcp");
-        let shims = TlsShims::start_with(&[url.clone()], None, true)
+        let shims = TlsShims::start_with(std::slice::from_ref(&url), None, true)
             .await
             .unwrap();
         let mut c = TcpStream::connect(("127.0.0.1", shim_port(&shims, &url)))
@@ -448,7 +450,9 @@ mod tests {
         let upstream = echo_server(&pki).await;
         let ca = TempPem::new(&pki.ca_pem);
         let url = format!("turns:localhost:{upstream}");
-        let shims = TlsShims::start(&[url.clone()], Some(&ca.0)).await.unwrap();
+        let shims = TlsShims::start(std::slice::from_ref(&url), Some(&ca.0))
+            .await
+            .unwrap();
         let port = shim_port(&shims, &url);
         drop(shims);
         tokio::time::sleep(Duration::from_millis(200)).await;

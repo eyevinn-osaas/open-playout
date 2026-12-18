@@ -59,7 +59,7 @@ pub struct WhepArgs {
     #[arg(long, env = "WHEP_TURN_CA_FILE")]
     pub whep_turn_ca_file: Option<std::path::PathBuf>,
     /// Under relay policy, also use UDP `turn:` URLs for the server's own webrtcbin (needs outbound UDP).
-    #[arg(long, env = "WHEP_TURN_ALLOW_UDP", default_value_t = false, action = clap::ArgAction::Set, num_args = 0..=1, default_missing_value = "true")]
+    #[arg(long, env = "WHEP_TURN_ALLOW_UDP", default_value_t = true, action = clap::ArgAction::Set, num_args = 0..=1, default_missing_value = "true")]
     pub whep_turn_allow_udp: bool,
     #[arg(long, env = "WHEP_CONNECT_TIMEOUT_MS", default_value_t = 20_000)]
     pub whep_connect_timeout_ms: u64,
@@ -151,7 +151,7 @@ impl WhepArgs {
                 .iter()
                 .any(|u| u.starts_with("turns:") || u.contains("transport=tcp") || allow_udp);
             if !turn_urls.is_empty() && !usable {
-                bail!("WHEP_ICE_TRANSPORT_POLICY=relay needs at least one TCP or TLS TURN URL in WHEP_TURN_URLS (UDP is not forwarded; set WHEP_TURN_ALLOW_UDP=true to use UDP TURN, which needs outbound UDP)");
+                bail!("WHEP_ICE_TRANSPORT_POLICY=relay needs at least one TCP or TLS TURN URL in WHEP_TURN_URLS (UDP is not forwarded while WHEP_TURN_ALLOW_UDP=false; set it to true to use UDP TURN, which needs outbound UDP)");
             }
             let has_udp = turn_urls
                 .iter()
@@ -284,22 +284,25 @@ mod tests {
             "--whep-turn-credential",
             "p",
         ];
-        let e = cfg(&base).unwrap_err().to_string();
+        let mut off = base.to_vec();
+        off.extend(["--whep-turn-allow-udp", "false"]);
+        let e = cfg(&off).unwrap_err().to_string();
         assert!(e.contains("WHEP_TURN_ALLOW_UDP"), "{e}");
         assert!(!e.contains('p') || !e.contains("credential=p"));
-        let mut on = base.to_vec();
-        on.extend(["--whep-turn-allow-udp", "true"]);
-        let c = cfg(&on).unwrap();
+        // default on: a UDP-only list works without any flag
+        let c = cfg(&base).unwrap();
         assert!(c.ice.allow_udp);
-        // default off, and a mixed list needs no flag
-        assert!(!W::try_parse_from(["x"]).unwrap().w.whep_turn_allow_udp);
+        assert!(W::try_parse_from(["x"]).unwrap().w.whep_turn_allow_udp);
         let mixed = [
             "--whep-turn-urls",
             "turn:t:3478?transport=udp,turn:t:3479?transport=tcp",
             "--whep-turn-secret",
             "s",
         ];
-        assert!(!cfg(&mixed).unwrap().ice.allow_udp);
+        assert!(cfg(&mixed).unwrap().ice.allow_udp);
+        let mut mixed_off = mixed.to_vec();
+        mixed_off.extend(["--whep-turn-allow-udp", "false"]);
+        assert!(!cfg(&mixed_off).unwrap().ice.allow_udp);
     }
 
     #[test]
