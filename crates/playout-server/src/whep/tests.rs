@@ -233,6 +233,30 @@ async fn auth_matrix() {
 }
 
 #[tokio::test]
+async fn get_discovery_matches_options() {
+    let m = MonitorHandle::fake(FakeBehavior::accept(4));
+    let a = app(
+        cfg(ice(IcePolicy::Relay, true), &["*"]),
+        m,
+        Some(SENTINEL_TOKEN),
+    );
+    let get = |auth: bool| {
+        let mut r = Request::get("/whep");
+        if auth {
+            r = r.header(header::AUTHORIZATION, format!("Bearer {SENTINEL_TOKEN}"));
+        }
+        r.body(Body::empty()).unwrap()
+    };
+    let (st, h, _) = send(&a, get(false)).await;
+    assert_eq!(st, StatusCode::NO_CONTENT);
+    assert!(links(&h).iter().all(|l| !l.contains("credential=")));
+    let (st, h, _) = send(&a, get(true)).await;
+    assert_eq!(st, StatusCode::NO_CONTENT);
+    assert_eq!(h["x-ice-transport-policy"], "relay");
+    assert!(links(&h).iter().any(|l| l.contains("credential=")));
+}
+
+#[tokio::test]
 async fn options_discovery_and_credentials_policy() {
     let m = MonitorHandle::fake(FakeBehavior::accept(4));
     // no token: credentials are included

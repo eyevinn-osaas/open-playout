@@ -37,6 +37,7 @@ pub const WHEP_ROUTES: &[(&str, &str)] = &[
     ("GET", "/monitor"),
     ("GET", "/monitor/status"),
     ("OPTIONS", "/whep"),
+    ("GET", "/whep"),
     ("POST", "/whep"),
     ("PATCH", "/whep/{id}"),
     ("DELETE", "/whep/{id}"),

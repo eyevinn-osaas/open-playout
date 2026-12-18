@@ -15,7 +15,7 @@
   "deployConfig": {
     "api-docs-path": "/openapi.json",
     "memory-mib": "1024",
-    "public-paths": "^/monitor,^/health,^/ready,^/version",
+    "public-paths": "^/monitor,^/whep,^/health,^/ready,^/version",
     "use-stable-image": "true"
   },
   "health": {
@@ -112,8 +112,9 @@
       "label": "Control API token",
       "type": "string",
       "enums": [],
-      "description": "Optional bearer token for the control API and /whep",
-      "extendedDescription": "If unset the API has no authentication and a warning is logged. Public paths are open regardless.",
+      "description": "Bearer token for the control API and /whep (required: /whep is a public path)",
+      "extendedDescription": "/whep is published without the OSC login gate because the viewer page calls it with fetch(); this token is its only protection, so it must be set (store it as a secret). If unset, the monitor signalling and the TURN credentials it returns are open to anyone with the URL.",
+      "mandatory": true,
       "sensitive": true
     },
     {

@@ -890,6 +890,15 @@
             }
           }
         }
+      },
+      "get": {
+        "summary": "Same as OPTIONS /whep (WHEP discovery: ice-server Link headers with credentials when the bearer is presented, X-Ice-Transport-Policy). Needed because a proxy in front may answer OPTIONS itself (the OSC ingress does) so the viewer page uses GET",
+        "operationId": "getWhepDiscovery",
+        "responses": {
+          "204": {
+            "description": "No content"
+          }
+        }
       }
     },
     "/whep/{id}": {

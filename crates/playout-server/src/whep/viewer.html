@@ -108,7 +108,7 @@
     try {
       // Same-origin OPTIONS with the bearer: the server then includes TURN credentials (a token-less
       // OPTIONS, e.g. a CORS preflight, never carries them).
-      var opt = await fetch(WHEP, { method: "OPTIONS", headers: authHeaders() });
+      var opt = await fetch(WHEP, { method: "GET", headers: authHeaders(), cache: "no-store" });
       var policy = (opt.headers.get("X-Ice-Transport-Policy") || "all").toLowerCase();
       var iceServers = parseLinks(opt.headers.get("Link"));
       var relay = forceRelay || policy === "relay";

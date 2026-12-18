@@ -24,7 +24,10 @@ const RETRY_AFTER_S: &str = "5";
 
 pub(super) fn routes<S: Clone + Send + Sync + 'static>(state: WhepState) -> Router<S> {
     let whep = Router::new()
-        .route("/whep", post(post_offer).options(options_whep))
+        .route(
+            "/whep",
+            post(post_offer).options(options_whep).get(options_whep),
+        )
         .route(
             "/whep/{id}",
             axum::routing::patch(patch_session)

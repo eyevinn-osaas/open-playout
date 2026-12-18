@@ -115,7 +115,7 @@ What an admin sets when importing the block (the OSC builder takes a public GitH
 | Health / readiness | `GET /health` (liveness), `GET /ready`; the image has a `HEALTHCHECK` on `/ready` |
 | Memory | `memory-mib` `1024` (proposal, 512 is too small for two encoders; verify under load) |
 | CPU | 1 vCPU minimum, 2 recommended (x264 program encode plus monitor encode) |
-| Public paths (`public-paths`) | `^/monitor,^/health,^/ready,^/version` (viewer page and probes). Keep the control API and `/whep` behind the gate or set `CONTROL_API_TOKEN` |
+| Public paths (`public-paths`) | `^/monitor,^/whep,^/health,^/ready,^/version` (viewer page, WHEP signalling and probes). `/whep` must be public because the viewer page calls it with `fetch()`, which cannot follow the OSC auth-gate redirect; it is protected by the bearer token (`CONTROL_API_TOKEN`), so **always set `ControlApiToken`**. The rest of the control API stays behind the gate |
 | API docs path | `/openapi.json` (JSON, not an HTML UI) |
 | UDP / node ports | none |
 | Mandatory options | `name`, `PlayoutSrtUri` |
