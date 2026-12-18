@@ -231,6 +231,16 @@
       "type": "number",
       "enums": [],
       "description": "Maximum concurrent monitor viewers, default 4"
+    },
+    {
+      "name": "MonitorSrtViewUrl",
+      "env": "MONITOR_SRT_VIEW_URL",
+      "label": "SRT address shown on the monitor page",
+      "type": "string",
+      "enums": [],
+      "description": "SRT address a viewer can play the program from (for example the request side of an SRT Splice stream id). Shown on the monitor page together with CPU and memory graphs, only to callers holding the control API token",
+      "extendedDescription": "May contain a passphrase: store it as a secret.",
+      "sensitive": true
     }
   ]
 }

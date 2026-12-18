@@ -82,6 +82,7 @@ only validates, sets block defaults for the two `PLAYOUT_ALLOW_EMPTY`/`PLAYOUT_I
 | `WHEP_TURN_CA_FILE` | unset | no | Extra PEM CA for `turns:` (needs a mounted file) |
 | `WHEP_STUN_URLS` | unset | no | `stun:` URLs (UDP; useless in relay-only) |
 | `WHEP_MAX_VIEWERS` | `4` | no | 1..=50 |
+| `MONITOR_SRT_VIEW_URL` | unset | no | SRT address viewers can play the program from; shown on `/monitor` (with CPU and memory graphs from `GET /monitor/stats`) only to callers with the bearer token. May hold a passphrase: use a secret |
 | `WHEP_VIDEO_SIZE` / `WHEP_VIDEO_FPS` / `WHEP_VIDEO_KBPS` / `WHEP_AUDIO_KBPS` / `WHEP_KEYINT_S` | `640x360` / `15` / `800` / `64` / `2` | no | Monitor encode settings |
 | `WHEP_CORS_ORIGINS` | `*` | no | Comma list |
 | `WHEP_CONNECT_TIMEOUT_MS` / `WHEP_GATHER_TIMEOUT_MS` / `WHEP_IDLE_TIMEOUT_MS` | `20000` / `4000` / `10000` | no | Session timeouts |

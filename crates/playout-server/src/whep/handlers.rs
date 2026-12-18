@@ -38,6 +38,7 @@ pub(super) fn routes<S: Clone + Send + Sync + 'static>(state: WhepState) -> Rout
     Router::new()
         .route("/monitor", get(viewer_page))
         .route("/monitor/status", get(status))
+        .route("/monitor/stats", get(stats))
         .merge(whep)
         .with_state(state)
 }
@@ -330,6 +331,24 @@ async fn viewer_page(State(state): State<WhepState>) -> Response {
         header::X_CONTENT_TYPE_OPTIONS,
         HeaderValue::from_static("nosniff"),
     );
+    resp
+}
+
+/// CPU / memory history and the SRT view address for the monitor page (bearer required).
+async fn stats(State(state): State<WhepState>, headers: HeaderMap) -> Response {
+    if let Err(e) = require_auth(&state, &headers) {
+        return e.into_response();
+    }
+    let (samples, limits) = state.sampler.snapshot();
+    let body = json!({
+        "interval_s": super::sysmon::INTERVAL.as_secs(),
+        "samples": samples,
+        "limits": limits,
+        "srt_view_url": state.cfg.srt_view_url.as_ref().map(|u| u.expose()),
+    });
+    let mut resp = (StatusCode::OK, axum::Json(body)).into_response();
+    resp.headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     resp
 }
 

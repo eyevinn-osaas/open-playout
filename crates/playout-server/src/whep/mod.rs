@@ -10,6 +10,7 @@
 mod args;
 mod handlers;
 mod ice;
+mod sysmon;
 mod tls_shim;
 
 #[allow(unused_imports)]
@@ -36,6 +37,7 @@ use std::time::{Duration, Instant};
 pub const WHEP_ROUTES: &[(&str, &str)] = &[
     ("GET", "/monitor"),
     ("GET", "/monitor/status"),
+    ("GET", "/monitor/stats"),
     ("OPTIONS", "/whep"),
     ("GET", "/whep"),
     ("POST", "/whep"),
@@ -84,6 +86,9 @@ pub struct WhepConfig {
     pub max_body_bytes: usize,
     /// Loopback TLS shims for `turns:` URLs (D6); [`TlsShims::none`] when there are none.
     pub shims: Arc<TlsShims>,
+    /// SRT address a viewer can play the program from (`MONITOR_SRT_VIEW_URL`); shown on the
+    /// monitor page to callers holding the bearer token only (it may carry a passphrase).
+    pub srt_view_url: Option<SecretString>,
 }
 
 /// What `control::router` needs to mount the WHEP surface.
@@ -107,6 +112,8 @@ struct WhepState {
     ufrags: Arc<Mutex<HashMap<String, String>>>,
     /// Last session closes (id, reason, when), newest last; fed from `MonitorEvent::Closed`.
     closes: Arc<Mutex<VecDeque<(String, CloseReason, Instant)>>>,
+    /// CPU / memory history for the monitor page.
+    sampler: sysmon::Sampler,
 }
 
 /// How many recent closes `/monitor/status` reports.
@@ -195,8 +202,10 @@ fn router_with<S: Clone + Send + Sync + 'static>(
         clock,
         ufrags: Arc::default(),
         closes: Arc::default(),
+        sampler: sysmon::Sampler::default(),
     };
     state.spawn_event_task();
+    state.sampler.spawn();
     handlers::routes(state)
 }
 

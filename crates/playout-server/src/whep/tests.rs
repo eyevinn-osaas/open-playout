@@ -35,6 +35,7 @@ fn cfg(ice: IceSettings, origins: &[&str]) -> Arc<WhepConfig> {
         ice,
         max_body_bytes: 64 * 1024,
         shims: Arc::new(TlsShims::none()),
+        srt_view_url: Some(SecretString::new("srt://view.example:9000?streamid=v")),
     })
 }
 
@@ -230,6 +231,32 @@ async fn auth_matrix() {
     let (st, _, html) = send(&app, Request::get("/monitor").body(Body::empty()).unwrap()).await;
     assert_eq!(st, StatusCode::OK);
     assert!(!html.contains(SENTINEL_TOKEN));
+}
+
+#[tokio::test]
+async fn stats_needs_the_token_and_carries_the_srt_url() {
+    let m = MonitorHandle::fake(FakeBehavior::accept(4));
+    let a = app(
+        cfg(ice(IcePolicy::All, false), &["*"]),
+        m,
+        Some(SENTINEL_TOKEN),
+    );
+    let (st, _, _) = send(
+        &a,
+        Request::get("/monitor/stats").body(Body::empty()).unwrap(),
+    )
+    .await;
+    assert_eq!(st, StatusCode::UNAUTHORIZED);
+    let req = Request::get("/monitor/stats")
+        .header(header::AUTHORIZATION, format!("Bearer {SENTINEL_TOKEN}"))
+        .body(Body::empty())
+        .unwrap();
+    let (st, _, body) = send(&a, req).await;
+    assert_eq!(st, StatusCode::OK);
+    let v: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(v["srt_view_url"], "srt://view.example:9000?streamid=v");
+    assert!(v["samples"].is_array());
+    assert_eq!(v["interval_s"], 2);
 }
 
 #[tokio::test]

@@ -1020,6 +1020,27 @@
           }
         }
       }
+    },
+    "/monitor/stats": {
+      "get": {
+        "summary": "CPU and memory history (2 s samples, 5 minutes), resource limits and the configured SRT view address (MONITOR_SRT_VIEW_URL) for the monitor page; bearer token required when CONTROL_API_TOKEN is set",
+        "operationId": "getMonitorStats",
+        "responses": {
+          "200": {
+            "description": "JSON"
+          },
+          "401": {
+            "description": "unauthorized",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {

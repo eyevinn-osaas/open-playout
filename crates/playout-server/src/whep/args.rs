@@ -61,6 +61,10 @@ pub struct WhepArgs {
     /// Under relay policy, also use UDP `turn:` URLs for the server's own webrtcbin (needs outbound UDP).
     #[arg(long, env = "WHEP_TURN_ALLOW_UDP", default_value_t = true, action = clap::ArgAction::Set, num_args = 0..=1, default_missing_value = "true")]
     pub whep_turn_allow_udp: bool,
+    /// SRT address to play the program from, shown on the monitor page (needs the bearer token).
+    /// May contain a passphrase.
+    #[arg(long, env = "MONITOR_SRT_VIEW_URL", hide_env_values = true)]
+    pub monitor_srt_view_url: Option<String>,
     #[arg(long, env = "WHEP_CONNECT_TIMEOUT_MS", default_value_t = 20_000)]
     pub whep_connect_timeout_ms: u64,
     #[arg(long, env = "WHEP_GATHER_TIMEOUT_MS", default_value_t = 4_000)]
@@ -214,6 +218,11 @@ impl WhepArgs {
             },
             max_body_bytes: 64 * 1024,
             shims,
+            srt_view_url: self
+                .monitor_srt_view_url
+                .as_ref()
+                .filter(|u| !u.trim().is_empty())
+                .map(|u| SecretString::new(u.clone())),
         })
     }
 
