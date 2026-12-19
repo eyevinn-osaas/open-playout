@@ -19,3 +19,7 @@ By design:
   binds `0.0.0.0` by default. Protect the port with the platform gate or a network policy, or set the token.
 - `GET /monitor` (the static viewer page), `/health`, `/ready`, `/version` and `/openapi.json` are open.
 - The WHEP viewer page reads the token from the URL fragment (`#token=`); treat such URLs as secrets.
+- There is one credential: the monitor page and the control API share `CONTROL_API_TOKEN`, so a monitor link carries
+  control rights wherever no platform gate stands in front of the control routes. See "Who can reach what" in the
+  README. On the Liivo block the gate protects `/playlist`, `/take`, `/cut`, `/status`, `/events` and `/openapi.json`;
+  `/openapi.json` is open only when the server runs without a gate.

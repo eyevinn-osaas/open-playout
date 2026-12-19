@@ -110,11 +110,36 @@ One HTTP port (`HTTP_PORT`, default 8080); the full contract is served at `GET /
 open and a warning is logged, and the server binds `0.0.0.0` by default (`CONTROL_ADDR`). Errors are
 `application/problem+json` with stable codes.
 
-```sh
-REV=$(curl -s -H "Authorization: Bearer $T" localhost:8080/playlist | jq .revision)
-curl -X PUT localhost:8080/playlist -H "Authorization: Bearer $T" -H 'Content-Type: application/json' \
-     -H "If-Match: $REV" -d @examples/playlist.json
-```
+### Who can reach what
+
+The server knows one credential, `CONTROL_API_TOKEN`. There is no separate view-only token: the token that lets the
+monitor page play video also authorises playlist edits, `take` and `cut`. What keeps a monitor link from controlling
+the channel is the platform in front of the server, not the server itself.
+
+| Route | Server (token set) | Liivo block (OSC auth gate) |
+|---|---|---|
+| `/playlist`, `/take`, `/cut`, `/status`, `/events` | bearer token | **behind the gate**: a browser without a Liivo session is redirected to sign-in before the request reaches the server |
+| `/openapi.json` | open | behind the gate |
+| `GET /monitor` (viewer page) | open | public |
+| `/monitor/status`, `/monitor/stats` (includes the SRT view address) | bearer token | public path, token still required |
+| `GET`/`OPTIONS /whep` | open, but TURN credentials are only returned with the token | public path |
+| `POST`/`PATCH`/`DELETE /whep` | bearer token | public path, token still required |
+| `/health`, `/ready`, `/version` | open | public |
+
+The public paths are set in the block's `public-paths` (see [docs/BLOCK.md](docs/BLOCK.md)); `/whep` has to be public
+because the viewer page calls it with `fetch()`, which cannot follow the gate's sign-in redirect.
+
+Consequences:
+- On Liivo, someone who only holds a monitor link (`#token=...`) can watch and manage viewer sessions but cannot edit
+  the playlist or take/cut, because the gate stops those requests. Without a gate (local, your own cluster) the token
+  alone decides, so anyone with the monitor link controls the channel. Set a token and keep it out of shared links.
+- The token in `#token=` is not sent to the server, but it stays in browser history and in copied links, and it cannot
+  be revoked for one person. Rotate `CONTROL_API_TOKEN` if a link leaks. Without a token the monitor still loads but
+  shows a TURN error, because no TURN credentials are issued.
+- The monitor page shows an SRT address to token holders. Unless `MONITOR_SRT_VIEW_URL` is set it is derived from
+  `PlayoutSrtUri`: same host, port and parameters, with `m=publish` turned into `m=request`. Viewers can only use it if
+  that host is reachable from where they are, so point the output at a publicly reachable SRT Splice or set
+  `MONITOR_SRT_VIEW_URL` to the address viewers should use.
 
 ## SCTE-35
 

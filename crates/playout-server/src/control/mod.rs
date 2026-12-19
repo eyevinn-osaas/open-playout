@@ -91,6 +91,8 @@ pub trait PlayoutControl: Send + Sync + 'static {
 #[derive(Clone, Default)]
 pub struct ControlConfig {
     /// `CONTROL_API_TOKEN`: when set, control routes require `Authorization: Bearer <token>`.
+    /// The WHEP monitor uses the same token. On Liivo the OSC auth gate additionally blocks the control
+    /// routes for users without a session; the server itself cannot tell (README, "Who can reach what").
     /// Never logged (no `Debug` derive on purpose).
     pub token: Option<Arc<str>>,
     /// WHEP confidence monitor (M4); `None` = not mounted (monitor disabled or not wired).

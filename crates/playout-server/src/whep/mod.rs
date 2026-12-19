@@ -178,6 +178,12 @@ impl WhepState {
 
 /// Builds the WHEP routes. State is applied inside, so this merges into any parent router.
 /// `token` is the control API token (D7): required on POST/PATCH/DELETE/status when set.
+///
+/// This is the same credential that authorises `/playlist`, `/take` and `/cut`; there is no separate
+/// view-only token. On the Liivo block the OSC auth gate sits in front of the control routes and
+/// `/whep` and `/monitor*` are public paths, so here the token is the only check. Without the
+/// gate, anyone holding a monitor link (`#token=`) also controls the channel (see README, "Who can
+/// reach what").
 pub fn router<S: Clone + Send + Sync + 'static>(
     cfg: Arc<WhepConfig>,
     monitor: MonitorHandle,
