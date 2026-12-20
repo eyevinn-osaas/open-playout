@@ -1231,6 +1231,62 @@ fn pts_wrap_inside_and_after_an_object_plays_exactly() {
     assert_eq!(st.fill_video_frames + st.segments_failed, 0, "{st:?}");
 }
 
+/// Objects whose PTS are not on the flow timeline and whose `ts_offset` is missing (0): the
+/// offset is derived from the segment start, so every frame plays exactly once without fill.
+#[test]
+fn missing_ts_offset_is_derived_from_the_segment_start() {
+    init();
+    let dir = tempfile::tempdir().unwrap();
+    // Object 0: PTS base one hour after its flow position. Object 1: pool segment (PTS ~10 s).
+    let far = gen_segment(dir.path(), "far.ts", "ball", FLOW_BASE + 3_600 * SEC);
+    assert!((far.first_pts - FLOW_BASE).abs() > 3_000 * SEC);
+    let near = &pool()[1];
+    let server = TestServer::start();
+    let mut media = publish(&server, "nots", &[&far, near], FLOW_BASE);
+    for m in &mut media {
+        m.ts_offset_ns = 0; // TAMS segment without ts_offset
+    }
+    let c = clip("nots", media, FLOW_BASE, FLOW_BASE + 4 * SEC);
+    let status = StatusHandle::default();
+    let dec = open(&c, &fast_http(), &status).unwrap();
+    let d = drain(&dec);
+    assert_eq!(d.frames.len(), 100);
+    let got: Vec<u64> = d.frames.iter().map(frame_hash).collect();
+    let want: Vec<u64> = far.frames.iter().chain(&near.frames).copied().collect();
+    assert_eq!(got, want);
+    assert_eq!(d.audio_samples, 192_000);
+    let st = status.snapshot();
+    assert_eq!(st.segments_failed + st.fill_video_frames, 0, "{st:?}");
+}
+
+/// An explicit `ts_offset` that places the media outside the clip window is honoured (not
+/// re-derived): the segment fails with a reason naming the timestamps, not as undecodable.
+#[test]
+fn media_outside_the_window_fails_with_a_timestamp_reason() {
+    init();
+    let server = TestServer::start();
+    let segs: Vec<&Seg> = pool()[..2].iter().collect();
+    let mut media = publish(&server, "off", &segs, FLOW_BASE);
+    media[0].ts_offset_ns += 100 * SEC;
+    let c = clip("off", media, FLOW_BASE, FLOW_BASE + 4 * SEC);
+    let status = StatusHandle::default();
+    let dec = open(&c, &fast_http(), &status).unwrap();
+    let d = drain(&dec);
+    assert_eq!(d.frames.len(), 100);
+    assert_eq!(d.audio_samples, 192_000);
+    let hashes: Vec<u64> = d.frames.iter().map(frame_hash).collect();
+    assert_eq!(hashes[50..], pool()[1].frames[..]);
+    let st = status.snapshot();
+    assert_eq!(st.segments_failed, 1, "{st:?}");
+    assert_eq!(st.fill_video_frames, 50, "{st:?}");
+    let err = st.last_error.clone().unwrap_or_default();
+    assert!(
+        err.contains("decoded media lies outside the clip window"),
+        "{err}"
+    );
+    assert!(!err.contains("no decodable media"), "{err}");
+}
+
 // ---------------------------------------------------------------------------------
 // Scheduler driver: take, cut, edits (M3a)
 // ---------------------------------------------------------------------------------

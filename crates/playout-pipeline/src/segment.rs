@@ -15,6 +15,19 @@
 //! the flow timeline at `pts + ts_offset_ns` (TAMS `ts_offset`); `object_range_ns`, when
 //! present, limits the used part of the object (object time).
 //!
+//! A missing TAMS `ts_offset` arrives as 0. Some writers put object timestamps that are
+//! not on the flow timeline (e.g. a recorder's own PTS base) and still omit `ts_offset`.
+//! So when `ts_offset_ns == 0`, there is no `object_range_ns`, and the first container
+//! PTS (video, else audio; after the 33-bit wrap alignment) is further from the segment's
+//! flow start than a tolerance (the segment duration, at least 1 s), the offset is derived
+//! as `start_ns - first_pts` and applied to video and audio alike (A/V alignment inside
+//! the object is kept). This is logged at `warn` once per segment. An explicit non-zero
+//! `ts_offset` is never overridden, and PTS within the tolerance are used as they are.
+//!
+//! A segment whose decoded media all falls outside the clip window (or the object range)
+//! fails with a reason naming the first PTS, the flow start and the offset used, so a
+//! timestamp mismatch is not mistaken for undecodable data.
+//!
 //! # Frame-exact trim
 //!
 //! The flow video grid is `anchor + j * frame_duration` (anchor = start of the first
@@ -54,7 +67,7 @@ use gst::prelude::*;
 use gstreamer as gst;
 use gstreamer_app as gst_app;
 use playout_core::{MediaSegment, ResolvedClip};
-use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, Ordering};
 use std::sync::mpsc::{sync_channel, Receiver};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -388,6 +401,10 @@ struct Ctl {
     expected: AtomicI32,
     /// Branches whose appsink has seen EOS.
     branches_eos: AtomicI32,
+    /// Video frames decoded by the current segment (delivered or dropped).
+    decoded_frames: AtomicU64,
+    /// Audio samples decoded by the current segment (delivered or dropped).
+    decoded_samples: AtomicU64,
     first_segment_done: AtomicBool,
     last_activity: Mutex<Instant>,
 }
@@ -484,6 +501,8 @@ pub fn open_clip_with(
         branches: AtomicI32::new(0),
         expected: AtomicI32::new(-1),
         branches_eos: AtomicI32::new(0),
+        decoded_frames: AtomicU64::new(0),
+        decoded_samples: AtomicU64::new(0),
         first_segment_done: AtomicBool::new(false),
         last_activity: Mutex::new(Instant::now()),
     });
@@ -872,6 +891,58 @@ pub fn scan_ts_pts(data: &[u8]) -> TsPts {
 // One segment
 // ---------------------------------------------------------------------------------
 
+/// The `ts_offset` (ns) to place the object's media on the flow timeline: the explicit one,
+/// or, when it is 0 without an object range and the first container PTS (already wrap
+/// aligned; video, else audio) lies further than `max(segment duration, 1 s)` from the
+/// segment's flow start, `start_ns - first_pts`.
+pub(crate) fn effective_ts_offset(seg: &MediaSegment, raw: TsPts) -> i64 {
+    if seg.ts_offset_ns != 0 || seg.object_range_ns.is_some() {
+        return seg.ts_offset_ns;
+    }
+    let Some(first) = raw.video_min.or(raw.audio_min) else {
+        return 0;
+    };
+    let tol = (seg.end_ns - seg.start_ns).max(1_000_000_000);
+    let diff = seg.start_ns.saturating_sub(first);
+    if diff.saturating_abs() > tol {
+        diff
+    } else {
+        0
+    }
+}
+
+fn fmt_ns(ns: i64) -> String {
+    let sign = if ns < 0 { "-" } else { "" };
+    let a = ns.unsigned_abs();
+    format!(
+        "{sign}{}.{:03}s",
+        a / 1_000_000_000,
+        a % 1_000_000_000 / 1_000_000
+    )
+}
+
+/// Failure reason of a segment that delivered nothing. `decoded` = (video frames, audio
+/// samples) that were decoded (and dropped, being outside the clip window / object range).
+pub(crate) fn undelivered_reason(
+    first_pts: Option<i64>,
+    flow_start: i64,
+    ts_offset: i64,
+    decoded: (u64, u64),
+) -> String {
+    if decoded == (0, 0) {
+        return "no decodable media in segment".into();
+    }
+    let first = first_pts.map_or_else(|| "unknown".to_string(), fmt_ns);
+    format!(
+        "decoded media lies outside the clip window ({} video frames, {} audio samples dropped; \
+         first PTS {first}, flow start {}, ts_offset {})",
+        decoded.0,
+        decoded.1,
+        fmt_ns(flow_start),
+        fmt_ns(ts_offset)
+    )
+}
+
 fn mk(factory: &str) -> Result<gst::Element, String> {
     gst::ElementFactory::make(factory)
         .build()
@@ -897,7 +968,19 @@ fn decode_segment(
     let expected = seg.start_ns - seg.ts_offset_ns;
     raw.video_min = raw.video_min.map(|m| align_pts_to_expected(m, expected));
     raw.audio_min = raw.audio_min.map(|m| align_pts_to_expected(m, expected));
+    let ts_offset = effective_ts_offset(seg, raw);
+    if ts_offset != seg.ts_offset_ns {
+        tracing::warn!(
+            object_id = %seg.object_id,
+            first_pts_ns = raw.video_min.or(raw.audio_min).unwrap_or_default(),
+            flow_start_ns = seg.start_ns,
+            derived_ts_offset_ns = ts_offset,
+            "object timestamps are not on the flow timeline and ts_offset is 0; deriving ts_offset from the segment start"
+        );
+    }
     ctl.branches.store(0, Ordering::Release);
+    ctl.decoded_frames.store(0, Ordering::Release);
+    ctl.decoded_samples.store(0, Ordering::Release);
     ctl.expected.store(-1, Ordering::Release);
     ctl.branches_eos.store(0, Ordering::Release);
 
@@ -922,7 +1005,6 @@ fn decode_segment(
     src.link(&dec).map_err(|e| e.to_string())?;
 
     let fmt = job.fmt;
-    let ts_offset = seg.ts_offset_ns;
     let range = seg.object_range_ns;
     let (v2, a2, ctl2) = (v.clone(), a.clone(), ctl.clone());
     let pipeline_weak = pipeline.downgrade();
@@ -1098,7 +1180,16 @@ fn decode_segment(
     let vf = v.lock().unwrap().seg_frames;
     let af = a.lock().unwrap().seg_samples;
     if vf == 0 && af == 0 {
-        return Err("no decodable media in segment".into());
+        let dropped = (
+            ctl.decoded_frames.load(Ordering::Acquire),
+            ctl.decoded_samples.load(Ordering::Acquire),
+        );
+        return Err(undelivered_reason(
+            raw.video_min.or(raw.audio_min),
+            seg.start_ns,
+            ts_offset,
+            dropped,
+        ));
     }
     if vf == 0 || af == 0 {
         tracing::warn!(
@@ -1163,6 +1254,7 @@ fn add_video_branch(
                 let Some(buf) = sample.buffer_owned() else {
                     return Ok(gst::FlowSuccess::Ok);
                 };
+                ctl_cb.decoded_frames.fetch_add(1, Ordering::AcqRel);
                 let mut pts = buf.pts().map(|p| p.nseconds() as i64);
                 if let (Some(p), Some(raw)) = (pts, raw_min) {
                     // First (lowest) frame defines the shift to container time.
@@ -1212,7 +1304,10 @@ fn add_audio_branch(
     let mut checked = false;
     let mut delta: Option<i64> = None;
     let label = out.lock().unwrap().label.clone();
-    let tl = out.lock().unwrap().tl;
+    let (tl, bps) = {
+        let o = out.lock().unwrap();
+        (o.tl, o.bytes_per_sample.max(1))
+    };
     // Object range expressed as clip-relative sample limits.
     let limit = range.map(|(r0, r1)| (tl.sample_at(r0 + ts_offset), tl.sample_at(r1 + ts_offset)));
     let ctl_cb = ctl.clone();
@@ -1249,6 +1344,9 @@ fn add_audio_branch(
                 let Ok(map) = buf.map_readable() else {
                     return Ok(gst::FlowSuccess::Ok);
                 };
+                ctl_cb
+                    .decoded_samples
+                    .fetch_add((map.len() / bps) as u64, Ordering::AcqRel);
                 let _g = BlockedGuard::new(&ctl_cb);
                 if out.lock().unwrap().on_audio(ts, map.as_slice(), limit) {
                     Ok(gst::FlowSuccess::Ok)
@@ -1346,6 +1444,82 @@ mod tests {
             align_pts_to_expected(3_000_000_000, 1_000_000_000),
             3_000_000_000
         );
+    }
+
+    fn mseg(start: i64, ts_offset: i64, range: Option<(i64, i64)>) -> MediaSegment {
+        MediaSegment {
+            object_id: "o".into(),
+            urls: vec![],
+            start_ns: start,
+            end_ns: start + 2 * S,
+            ts_offset_ns: ts_offset,
+            object_range_ns: range,
+        }
+    }
+
+    const S: i64 = 1_000_000_000;
+
+    #[test]
+    fn ts_offset_is_derived_only_when_missing_and_far_off() {
+        let pts = |v: Option<i64>, a: Option<i64>| TsPts {
+            video_min: v,
+            audio_min: a,
+        };
+        let flow = 19_216 * S;
+        // Recorder PTS base far from the flow position, ts_offset missing: derived from video.
+        let raw = pts(Some(3_670 * S), Some(3_670 * S - 20_000_000));
+        assert_eq!(
+            effective_ts_offset(&mseg(flow, 0, None), raw),
+            flow - 3_670 * S
+        );
+        // Audio only.
+        let raw_a = pts(None, Some(3_670 * S));
+        assert_eq!(
+            effective_ts_offset(&mseg(flow, 0, None), raw_a),
+            flow - 3_670 * S
+        );
+        // Explicit non-zero ts_offset is never overridden.
+        assert_eq!(effective_ts_offset(&mseg(flow, 7, None), raw), 7);
+        // An object range keeps today's behaviour.
+        assert_eq!(effective_ts_offset(&mseg(flow, 0, Some((0, S))), raw), 0);
+        // Within tolerance (segment duration, >= 1 s): as today.
+        let near = pts(Some(flow + 1_500_000_000), None);
+        assert_eq!(effective_ts_offset(&mseg(flow, 0, None), near), 0);
+        let far = pts(Some(flow - 2_500_000_000), None);
+        assert_eq!(
+            effective_ts_offset(&mseg(flow, 0, None), far),
+            2_500_000_000
+        );
+        // No PTS found at all.
+        assert_eq!(
+            effective_ts_offset(&mseg(flow, 0, None), pts(None, None)),
+            0
+        );
+        // After the wrap alignment the PTS is on the flow timeline: nothing derived.
+        let flow_w = PTS_WRAP_NS + 2 * S;
+        let aligned = align_pts_to_expected(2 * S, flow_w);
+        assert_eq!(
+            effective_ts_offset(&mseg(flow_w, 0, None), pts(Some(aligned), None)),
+            0
+        );
+    }
+
+    #[test]
+    fn undelivered_reason_names_the_timestamps() {
+        assert_eq!(
+            undelivered_reason(Some(S), 2 * S, 0, (0, 0)),
+            "no decodable media in segment"
+        );
+        let r = undelivered_reason(Some(3_670 * S), 19_216 * S, -5 * S / 2, (50, 96_000));
+        assert!(
+            r.starts_with("decoded media lies outside the clip window"),
+            "{r}"
+        );
+        assert!(r.contains("first PTS 3670.000s"), "{r}");
+        assert!(r.contains("flow start 19216.000s"), "{r}");
+        assert!(r.contains("ts_offset -2.500s"), "{r}");
+        assert!(r.contains("50 video frames, 96000 audio samples"), "{r}");
+        assert!(undelivered_reason(None, 0, 0, (0, 1)).contains("first PTS unknown"));
     }
 
     #[test]
@@ -1473,6 +1647,8 @@ pub fn open_live_clip(
         branches: AtomicI32::new(0),
         expected: AtomicI32::new(-1),
         branches_eos: AtomicI32::new(0),
+        decoded_frames: AtomicU64::new(0),
+        decoded_samples: AtomicU64::new(0),
         first_segment_done: AtomicBool::new(false),
         last_activity: Mutex::new(Instant::now()),
     });
