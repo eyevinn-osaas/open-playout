@@ -8,11 +8,13 @@
 //! * [`scte35`]: cue helpers and absolute cue positioning (ADR 0001 §13, modelled only in M2).
 //! * [`edit`]: live playlist edits (operations, rejection reasons, pure `apply`).
 //! * [`grid`]: exact frame-grid arithmetic.
+//! * [`loudness`]: loudness settings, validation and the pure gain controller (ADR 0002).
 //! * [`control`]: data types shared by the control surface (pipeline driver and HTTP server).
 
 pub mod control;
 pub mod edit;
 pub mod grid;
+pub mod loudness;
 pub mod rfc3339;
 pub mod scheduler;
 pub mod scte35;

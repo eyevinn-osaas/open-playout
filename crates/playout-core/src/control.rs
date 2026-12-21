@@ -89,12 +89,19 @@ pub struct StatusEvent {
     pub id: u64,
     /// Timeline time the event refers to, ns.
     pub at_ns: i64,
-    /// Stable event name, e.g. `item_started`, `cut_to`, `live_starved`, `cue_sent`, `cue_missed`, `edit_applied`.
+    /// Stable event name, e.g. `item_started`, `cut_to`, `live_starved`, `cue_sent`, `cue_missed`, `edit_applied`,
+    /// `loudness_fault` ([`StatusEvent::LOUDNESS_FAULT`]).
     pub kind: String,
     /// Item concerned, if any.
     pub item_id: Option<String>,
     /// Free-form details (never secrets or presigned URLs).
     pub detail: serde_json::Value,
+}
+
+impl StatusEvent {
+    /// Event kind: the loudness controller or limiter faulted and the channel fell back to
+    /// pass-through (ADR 0002 §5). The program pipeline is not restarted.
+    pub const LOUDNESS_FAULT: &'static str = "loudness_fault";
 }
 
 /// Snapshot for `GET /status`.
