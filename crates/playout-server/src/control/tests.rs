@@ -684,3 +684,159 @@ fn problem_bodies_never_contain_secrets() {
     let text = e.body().to_string();
     assert!(!text.to_lowercase().contains("bearer s3cret"));
 }
+
+const VIEW: &str = "sentinel-view-token-ghi";
+const CONTROL: &str = "sentinel-control-token-jkl";
+
+fn app_scoped(control: Option<&str>, view: Option<&str>) -> Router {
+    let cfg = ControlConfig {
+        token: control.map(Arc::from),
+        whep: Some(crate::whep::test_wiring(view)),
+    };
+    router(&cfg, Some(Fake::new(&[("A", 30), ("B", 30), ("C", 30)])))
+}
+
+/// Status of every control route (`/playlist`, `/take`, `/cut`, `/status`, `/events`) with `auth`.
+async fn control_statuses(app: &Router, auth: Option<&str>) -> Vec<StatusCode> {
+    let auth = auth.map(|t| format!("Bearer {t}"));
+    let mut out = Vec::new();
+    for (m, uri, body) in [
+        ("GET", "/playlist", vec![]),
+        ("PATCH", "/playlist", patch_replace("A", "B")),
+        ("PUT", "/playlist", body(playlist_json(&[("A", 30)]))),
+        ("POST", "/take", body(serde_json::json!({"item_id": "B"}))),
+        ("POST", "/cut", vec![]),
+        ("GET", "/status", vec![]),
+        ("GET", "/events", vec![]),
+    ] {
+        let (s, _, _, _) = call_h(app.clone(), m, uri, auth.as_deref(), &[], body).await;
+        out.push(s);
+    }
+    out
+}
+
+async fn view_status(app: &Router, uri: &str, auth: Option<&str>) -> StatusCode {
+    let auth = auth.map(|t| format!("Bearer {t}"));
+    call(app.clone(), "GET", uri, auth.as_deref(), vec![])
+        .await
+        .0
+}
+
+#[tokio::test]
+async fn view_token_is_rejected_on_control_routes_and_accepted_on_the_monitor() {
+    let app = app_scoped(Some(CONTROL), Some(VIEW));
+    for s in control_statuses(&app, Some(VIEW)).await {
+        assert_eq!(s, StatusCode::UNAUTHORIZED);
+    }
+    for uri in ["/monitor/status", "/monitor/stats"] {
+        assert_eq!(view_status(&app, uri, Some(VIEW)).await, StatusCode::OK);
+        assert_eq!(view_status(&app, uri, Some(CONTROL)).await, StatusCode::OK);
+        assert_eq!(view_status(&app, uri, None).await, StatusCode::UNAUTHORIZED);
+    }
+    // the control token passes every control route (past auth: no 401)
+    for s in control_statuses(&app, Some(CONTROL)).await {
+        assert_ne!(s, StatusCode::UNAUTHORIZED);
+    }
+}
+
+#[tokio::test]
+async fn view_token_without_control_token_leaves_control_open_and_monitor_protected() {
+    let app = app_scoped(None, Some(VIEW));
+    for s in control_statuses(&app, None).await {
+        assert_ne!(s, StatusCode::UNAUTHORIZED);
+    }
+    assert_eq!(
+        view_status(&app, "/monitor/status", None).await,
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        view_status(&app, "/monitor/status", Some(VIEW)).await,
+        StatusCode::OK
+    );
+}
+
+#[tokio::test]
+async fn without_view_token_monitor_follows_the_control_token() {
+    let app = app_scoped(Some(CONTROL), None);
+    assert_eq!(
+        view_status(&app, "/monitor/status", Some(VIEW)).await,
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        view_status(&app, "/monitor/status", Some(CONTROL)).await,
+        StatusCode::OK
+    );
+    let app = app_scoped(None, None);
+    assert_eq!(
+        view_status(&app, "/monitor/status", None).await,
+        StatusCode::OK
+    );
+}
+
+/// Captured `tracing` output (all levels) for log scans.
+#[derive(Clone, Default)]
+struct Captured(Arc<std::sync::Mutex<Vec<u8>>>);
+
+impl std::io::Write for Captured {
+    fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(b);
+        Ok(b.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+impl Captured {
+    fn text(&self) -> String {
+        String::from_utf8_lossy(&self.0.lock().unwrap()).into_owned()
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn tokens_never_reach_the_logs_and_open_control_is_warned() {
+    let cap = Captured::default();
+    let w = cap.clone();
+    let sub = tracing_subscriber::fmt()
+        .with_max_level(tracing::Level::TRACE)
+        .with_ansi(false)
+        .with_writer(move || w.clone())
+        .finish();
+    let _guard = tracing::subscriber::set_default(sub);
+
+    let cfg = ControlConfig {
+        token: None,
+        whep: Some(crate::whep::test_wiring(Some(VIEW))),
+    };
+    cfg.warn_if_open();
+    let app = app_scoped(Some(CONTROL), Some(VIEW));
+    // A callsite first registered by a parallel test (no subscriber on that thread) can cache
+    // "never"; make sure the request-log callsite is registered, then recompute its interest.
+    view_status(&app, "/health", None).await;
+    tracing::callsite::rebuild_interest_cache();
+    for t in [Some(VIEW), Some(CONTROL), Some("wrong")] {
+        control_statuses(&app, t).await;
+        view_status(&app, "/monitor/status", t).await;
+        view_status(&app, "/monitor/stats", t).await;
+    }
+    let logs = cap.text();
+    assert!(
+        logs.contains("MONITOR_VIEW_TOKEN is set but CONTROL_API_TOKEN is not"),
+        "{logs}"
+    );
+    assert!(
+        logs.contains("path=\"/monitor/status\""),
+        "request log captured: {logs}"
+    );
+    assert!(!logs.contains(VIEW) && !logs.contains(CONTROL), "{logs}");
+}
+
+#[test]
+fn view_warning_only_when_the_view_token_is_set() {
+    let mut cfg = ControlConfig::default();
+    assert!(!cfg.view_protected());
+    cfg.whep = Some(crate::whep::test_wiring(None));
+    assert!(!cfg.view_protected());
+    cfg.whep = Some(crate::whep::test_wiring(Some(VIEW)));
+    assert!(cfg.view_protected());
+}

@@ -8,6 +8,7 @@ use tower::ServiceExt;
 const OFFER: &str = "v=0\r\no=- 1 1 IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\na=ice-ufrag:abcd\r\na=ice-pwd:0123456789012345678901\r\n";
 const SENTINEL_SECRET: &str = "sentinel-turn-secret-xyz";
 const SENTINEL_TOKEN: &str = "sentinel-api-token-abc";
+const SENTINEL_VIEW: &str = "sentinel-view-token-def";
 
 fn ice(policy: IcePolicy, rest: bool) -> IceSettings {
     IceSettings {
@@ -37,8 +38,64 @@ fn cfg(ice: IceSettings, origins: &[&str]) -> Arc<WhepConfig> {
         shims: Arc::new(TlsShims::none()),
         srt_view_url: Some(SecretString::new("srt://view.example:9000?streamid=v")),
         srt_view_url_derived: false,
+        view_token: None,
     })
 }
+
+/// `cfg` with `MONITOR_VIEW_TOKEN` set.
+fn with_view(c: Arc<WhepConfig>, view: &str) -> Arc<WhepConfig> {
+    let mut c = (*c).clone();
+    c.view_token = Some(SecretString::new(view));
+    Arc::new(c)
+}
+
+fn authed(method: &str, uri: &str, token: Option<&str>, ct: &str, body: &str) -> Request<Body> {
+    let mut r = Request::builder().method(method).uri(uri);
+    if let Some(t) = token {
+        r = r.header(header::AUTHORIZATION, format!("Bearer {t}"));
+    }
+    if !ct.is_empty() {
+        r = r.header(header::CONTENT_TYPE, ct);
+    }
+    r.body(Body::from(body.to_string())).unwrap()
+}
+
+const FRAG: &str = "a=ice-ufrag:abcd\r\na=ice-pwd:0123456789012345678901\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\na=mid:1\r\n\
+a=candidate:1 1 udp 2113937151 192.0.2.1 5000 typ host\r\na=end-of-candidates\r\n";
+
+/// Runs the whole `view` scope with `token`; returns the statuses and whether discovery
+/// (OPTIONS and GET) carried TURN credentials.
+async fn view_scope(app: &Router, token: Option<&str>) -> (Vec<StatusCode>, bool, bool) {
+    let mut sts = Vec::new();
+    for req in [
+        authed("GET", "/monitor/status", token, "", ""),
+        authed("GET", "/monitor/stats", token, "", ""),
+        authed("POST", "/whep", token, "application/sdp", OFFER),
+        authed(
+            "PATCH",
+            "/whep/fake-1",
+            token,
+            "application/trickle-ice-sdpfrag",
+            FRAG,
+        ),
+        authed("DELETE", "/whep/fake-1", token, "", ""),
+    ] {
+        sts.push(send(app, req).await.0);
+    }
+    let creds = |h: &axum::http::HeaderMap| links(h).iter().any(|l| l.contains("credential="));
+    let (_, h, _) = send(app, authed("OPTIONS", "/whep", token, "", "")).await;
+    let opt = creds(&h);
+    let (_, h, _) = send(app, authed("GET", "/whep", token, "", "")).await;
+    (sts, opt, creds(&h))
+}
+
+const VIEW_OK: [StatusCode; 5] = [
+    StatusCode::OK,
+    StatusCode::OK,
+    StatusCode::CREATED,
+    StatusCode::NO_CONTENT,
+    StatusCode::OK,
+];
 
 fn app(cfg: Arc<WhepConfig>, monitor: MonitorHandle, token: Option<&str>) -> Router {
     router_with(
@@ -633,4 +690,147 @@ fn status_relay_protocol_is_derived_from_turn_urls() {
     let mut v = serde_json::json!({"sessions": [{"selected_pair": {"relay": true}}]});
     handlers::annotate_relay_protocol(v.as_object_mut().unwrap(), &["tcp", "tls"]);
     assert!(v["sessions"][0]["selected_pair"]["relay_protocol"].is_null());
+}
+
+#[tokio::test]
+async fn view_token_authorises_the_view_scope_next_to_the_control_token() {
+    let c = with_view(cfg(ice(IcePolicy::Relay, true), &["*"]), SENTINEL_VIEW);
+    for token in [SENTINEL_VIEW, SENTINEL_TOKEN] {
+        let a = app(
+            c.clone(),
+            MonitorHandle::fake(FakeBehavior::accept(4)),
+            Some(SENTINEL_TOKEN),
+        );
+        assert_eq!(
+            view_scope(&a, Some(token)).await,
+            (VIEW_OK.to_vec(), true, true)
+        );
+    }
+    let a = app(
+        c,
+        MonitorHandle::fake(FakeBehavior::accept(4)),
+        Some(SENTINEL_TOKEN),
+    );
+    for token in [None, Some("nope")] {
+        let (sts, opt, get) = view_scope(&a, token).await;
+        assert!(
+            sts.iter().all(|s| *s == StatusCode::UNAUTHORIZED),
+            "{sts:?}"
+        );
+        assert!(!opt && !get);
+    }
+}
+
+#[tokio::test]
+async fn view_token_without_control_token_still_protects_the_monitor() {
+    let c = with_view(cfg(ice(IcePolicy::Relay, true), &["*"]), SENTINEL_VIEW);
+    let a = app(
+        c.clone(),
+        MonitorHandle::fake(FakeBehavior::accept(4)),
+        None,
+    );
+    let (sts, opt, get) = view_scope(&a, None).await;
+    assert!(
+        sts.iter().all(|s| *s == StatusCode::UNAUTHORIZED),
+        "{sts:?}"
+    );
+    assert!(!opt && !get);
+    let a = app(c, MonitorHandle::fake(FakeBehavior::accept(4)), None);
+    assert_eq!(
+        view_scope(&a, Some(SENTINEL_VIEW)).await,
+        (VIEW_OK.to_vec(), true, true)
+    );
+}
+
+#[tokio::test]
+async fn no_view_token_keeps_the_previous_behaviour() {
+    // open server: everything passes without a bearer
+    let a = app(
+        cfg(ice(IcePolicy::Relay, true), &["*"]),
+        MonitorHandle::fake(FakeBehavior::accept(4)),
+        None,
+    );
+    assert_eq!(view_scope(&a, None).await, (VIEW_OK.to_vec(), true, true));
+    // control token only: a would-be view token is just a wrong token
+    let a = app(
+        cfg(ice(IcePolicy::Relay, true), &["*"]),
+        MonitorHandle::fake(FakeBehavior::accept(4)),
+        Some(SENTINEL_TOKEN),
+    );
+    let (sts, opt, get) = view_scope(&a, Some(SENTINEL_VIEW)).await;
+    assert!(
+        sts.iter().all(|s| *s == StatusCode::UNAUTHORIZED),
+        "{sts:?}"
+    );
+    assert!(!opt && !get);
+}
+
+#[tokio::test]
+async fn view_token_never_in_responses_or_debug() {
+    let c = with_view(cfg(ice(IcePolicy::All, true), &["*"]), SENTINEL_VIEW);
+    assert!(!format!("{c:?}").contains(SENTINEL_VIEW));
+    let a = app(
+        c,
+        MonitorHandle::fake(FakeBehavior::accept(1)),
+        Some(SENTINEL_TOKEN),
+    );
+    let mut all = String::new();
+    for req in [
+        authed("GET", "/monitor", None, "", ""),
+        authed(
+            "POST",
+            "/whep",
+            Some(SENTINEL_VIEW),
+            "application/sdp",
+            OFFER,
+        ),
+        authed(
+            "POST",
+            "/whep",
+            Some(SENTINEL_VIEW),
+            "application/sdp",
+            OFFER,
+        ), // 503 full
+        authed("POST", "/whep", Some(SENTINEL_VIEW), "text/plain", OFFER),
+        authed(
+            "PATCH",
+            "/whep/fake-1",
+            Some(SENTINEL_VIEW),
+            "application/trickle-ice-sdpfrag",
+            "garbage",
+        ),
+        authed("GET", "/monitor/status", Some(SENTINEL_VIEW), "", ""),
+        authed("GET", "/monitor/stats", Some(SENTINEL_VIEW), "", ""),
+        authed("OPTIONS", "/whep", Some(SENTINEL_VIEW), "", ""),
+        authed("DELETE", "/whep/fake-1", Some(SENTINEL_VIEW), "", ""),
+        authed("DELETE", "/whep/fake-1", Some(SENTINEL_VIEW), "", ""),
+        authed("POST", "/whep", Some("wrong"), "application/sdp", OFFER), // 401
+    ] {
+        let (_, h, body) = send(&a, req).await;
+        all.push_str(&body);
+        for (_, v) in &h {
+            all.push_str(v.to_str().unwrap_or(""));
+        }
+    }
+    assert!(!all.contains(SENTINEL_VIEW));
+    assert!(!all.contains(SENTINEL_TOKEN));
+}
+
+#[test]
+fn monitor_view_token_flag_is_parsed_and_empty_means_unset() {
+    use clap::Parser;
+    #[derive(Parser)]
+    struct W {
+        #[command(flatten)]
+        w: WhepArgs,
+    }
+    let c = |args: &[&str]| W::try_parse_from(args).unwrap().w.whep_config().unwrap();
+    let set = c(&["x", "--monitor-view-token", SENTINEL_VIEW]);
+    assert_eq!(
+        set.view_token.as_ref().map(|t| t.expose()),
+        Some(SENTINEL_VIEW)
+    );
+    assert!(!format!("{set:?}").contains(SENTINEL_VIEW));
+    assert!(c(&["x", "--monitor-view-token", ""]).view_token.is_none());
+    assert!(c(&["x"]).view_token.is_none());
 }

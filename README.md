@@ -106,38 +106,46 @@ One HTTP port (`HTTP_PORT`, default 8080); the full contract is served at `GET /
 | `GET /health`, `GET /ready`, `GET /version` | Liveness, readiness (503 until the pipeline runs), version |
 | `POST /whep`, `GET /monitor`, `GET /monitor/status` | WHEP monitor, viewer page, monitor status |
 
-`CONTROL_API_TOKEN` (optional) protects the control routes and `/whep` with a bearer token. If it is unset the API is
-open and a warning is logged, and the server binds `0.0.0.0` by default (`CONTROL_ADDR`). Errors are
+`CONTROL_API_TOKEN` (optional) protects the control routes and `/whep` with a bearer token. `MONITOR_VIEW_TOKEN`
+(optional) is a view-only token for the monitor (`/monitor/status`, `/monitor/stats`, `/whep`); it never authorises
+the control routes. If `CONTROL_API_TOKEN` is unset the API is open and a warning is logged, and the server binds `0.0.0.0` by default (`CONTROL_ADDR`). Errors are
 `application/problem+json` with stable codes.
 
 ### Who can reach what
 
-The server knows one credential, `CONTROL_API_TOKEN`. There is no separate view-only token: the token that lets the
-monitor page play video also authorises playlist edits, `take` and `cut`. What keeps a monitor link from controlling
-the channel is the platform in front of the server, not the server itself.
+The server knows two credentials, both optional static bearer tokens: `CONTROL_API_TOKEN` (everything) and
+`MONITOR_VIEW_TOKEN` (view-only: watch the monitor, nothing else). Every route has one scope: `open`, `view` or
+`control`. A `view` route accepts either token; a `control` route accepts only `CONTROL_API_TOKEN`.
 
-| Route | Server (token set) | Liivo block (OSC auth gate) |
-|---|---|---|
-| `/playlist`, `/take`, `/cut`, `/status`, `/events` | bearer token | **behind the gate**: a browser without a Liivo session is redirected to sign-in before the request reaches the server |
-| `/openapi.json` | open | behind the gate |
-| `GET /monitor` (viewer page) | open | public |
-| `/monitor/status`, `/monitor/stats` (includes the SRT view address) | bearer token | public path, token still required |
-| `GET`/`OPTIONS /whep` | open, but TURN credentials are only returned with the token | public path |
-| `POST`/`PATCH`/`DELETE /whep` | bearer token | public path, token still required |
-| `/health`, `/ready`, `/version` | open | public |
+| Route | Scope | Server: control token | Server: view token | Liivo block (OSC auth gate) |
+|---|---|---|---|---|
+| `/playlist`, `/take`, `/cut`, `/status`, `/events` | `control` | yes | **no** (401) | **behind the gate**: a browser without a Liivo session is redirected to sign-in before the request reaches the server |
+| `/openapi.json` | `open` | open | open | behind the gate |
+| `GET /monitor` (viewer page) | `open` | open | open | public |
+| `/monitor/status`, `/monitor/stats` (includes the SRT view address) | `view` | yes | yes | public path, token still required |
+| `GET`/`OPTIONS /whep` | `open`; TURN credentials `view` | credentials | credentials | public path |
+| `POST`/`PATCH`/`DELETE /whep` | `view` | yes | yes | public path, token still required |
+| `/health`, `/ready`, `/version` | `open` | open | open | public |
+
+A `view` route is open only when neither token is set. With `MONITOR_VIEW_TOKEN` set and `CONTROL_API_TOKEN` unset,
+the `view` routes require the view token while the `control` routes stay open; the server logs a startup warning
+for that combination.
 
 The public paths are set in the block's `public-paths` (see [docs/BLOCK.md](docs/BLOCK.md)); `/whep` has to be public
 because the viewer page calls it with `fetch()`, which cannot follow the gate's sign-in redirect.
 
 Consequences:
-- On Liivo, someone who only holds a monitor link (`#token=...`) can watch and manage viewer sessions but cannot edit
-  the playlist or take/cut, because the gate stops those requests. Without a gate (local, your own cluster) the token
-  alone decides, so anyone with the monitor link controls the channel. Set a token and keep it out of shared links.
+- Give monitor links the view token (`/monitor#token=<MONITOR_VIEW_TOKEN>`), not the control token. A view-token
+  holder can watch and manage viewer sessions but gets 401 on playlist edits, `take` and `cut`, with or without the
+  gate. Without a view token the monitor needs the control token, and then (without a gate) anyone with the monitor
+  link controls the channel.
+- A view-token holder sees the SRT view address from `GET /monitor/stats`, including any passphrase in it. Treat the
+  view token as a viewer credential and store it as a secret.
 - The token in `#token=` is not sent to the server, but it stays in browser history and in copied links, and it cannot
-  be revoked for one person. Rotate `CONTROL_API_TOKEN` if a link leaks. Without a token the monitor still loads but
-  shows a TURN error, because no TURN credentials are issued.
+  be revoked for one person. Rotate `MONITOR_VIEW_TOKEN` (or `CONTROL_API_TOKEN`) if a link leaks. Without a token the
+  monitor still loads but shows a TURN error, because no TURN credentials are issued.
 - The monitor page shows an SRT address to token holders. `MONITOR_SRT_VIEW_URL` is the supported way to publish it.
-  The address can carry a passphrase, so store it as a secret; it is only returned with the token. Unless it is set the
+  The address can carry a passphrase, so store it as a secret; it is only returned with a token (control or view). Unless it is set the
   address is derived from `PlayoutSrtUri`: same host, port and parameters, with `m=publish` turned into `m=request`.
   The page marks a derived address (`srt_view_url_derived` in `GET /monitor/stats`), since viewers can only use it if
   that host is reachable from where they are.

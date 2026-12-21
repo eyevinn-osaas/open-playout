@@ -36,5 +36,5 @@ jobs:
       - run: cargo clippy --workspace --all-targets -- -D warnings
       # The real-decode `segments` suite (~100 s) runs in ci-heavy.yml.
       - run: cargo test --workspace --lib --bins
-      - run: cargo test -p playout-pipeline --test engine --test scte35_inject --test spike_scte35
+      - run: cargo test -p playout-pipeline --test engine --test scte35_inject --test spike_scte35 --test spike_loudness
       - run: cargo test -p tams-client -p playout-core --tests

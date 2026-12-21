@@ -118,6 +118,17 @@
       "sensitive": true
     },
     {
+      "name": "MonitorViewToken",
+      "env": "MONITOR_VIEW_TOKEN",
+      "label": "Monitor view token",
+      "type": "string",
+      "enums": [],
+      "description": "View-only bearer token for the monitor (/monitor/status, /monitor/stats, /whep); never accepted on the control routes",
+      "extendedDescription": "Put this token in monitor links (/monitor#token=...) instead of ControlApiToken: it lets a viewer watch the monitor but not edit the playlist, take or cut. A holder also sees the SRT view address shown on the monitor page, including any passphrase in it, so store it as a secret. If unset the monitor uses ControlApiToken.",
+      "mandatory": false,
+      "sensitive": true
+    },
+    {
       "name": "Scte35Enabled",
       "env": "SCTE35_ENABLED",
       "label": "SCTE-35 enabled",

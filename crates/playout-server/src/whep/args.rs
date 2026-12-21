@@ -69,6 +69,10 @@ pub struct WhepArgs {
     /// output address rather than given as `MONITOR_SRT_VIEW_URL`.
     #[arg(skip)]
     pub monitor_srt_view_url_derived: bool,
+    /// View-only bearer token for the monitor (`/monitor/status`, `/monitor/stats`, `/whep`).
+    /// Never authorises control routes. Grants the SRT view address (and any passphrase).
+    #[arg(long, env = "MONITOR_VIEW_TOKEN", hide_env_values = true)]
+    pub monitor_view_token: Option<String>,
     #[arg(long, env = "WHEP_CONNECT_TIMEOUT_MS", default_value_t = 20_000)]
     pub whep_connect_timeout_ms: u64,
     #[arg(long, env = "WHEP_GATHER_TIMEOUT_MS", default_value_t = 4_000)]
@@ -228,6 +232,11 @@ impl WhepArgs {
                 .filter(|u| !u.trim().is_empty())
                 .map(|u| SecretString::new(u.clone())),
             srt_view_url_derived: self.monitor_srt_view_url_derived,
+            view_token: self
+                .monitor_view_token
+                .as_deref()
+                .filter(|t| !t.is_empty())
+                .map(SecretString::new),
         })
     }
 

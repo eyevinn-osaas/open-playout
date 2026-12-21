@@ -41,6 +41,7 @@ only validates, sets block defaults for the two `PLAYOUT_ALLOW_EMPTY`/`PLAYOUT_I
 | `HTTP_PORT` | `8080` | no | HTTP port |
 | `CONTROL_ADDR` | `0.0.0.0` | no | Bind address (0.0.0.0 by default; protect with `CONTROL_API_TOKEN` or the platform gate) |
 | `CONTROL_API_TOKEN` | unset (no auth, startup warning) | **yes** | Bearer token for control routes and `/whep` |
+| `MONITOR_VIEW_TOKEN` | unset (monitor uses `CONTROL_API_TOKEN`) | no | View-only bearer for `/monitor/status`, `/monitor/stats` and `/whep` (TURN credentials on discovery); never accepted on `/playlist`, `/take`, `/cut`, `/status`, `/events`. Put it in monitor links (`/monitor#token=...`) instead of the control token. A holder sees the SRT view address and any passphrase in it: store it as a secret (block option `MonitorViewToken`). Set without `CONTROL_API_TOKEN`, the monitor is protected but the control API is open (startup warning) |
 | `PLAYOUT_FROZEN_HORIZON_MS` | `10000` | no | Items inside this horizon cannot be edited without a take |
 | `PLAYOUT_WINDOW_AHEAD_MS` | `20000` | no | Live-item resolve window |
 | `PLAYOUT_LIVE_DELAY_MS` | `6000` | no | Live start position is head minus this |
@@ -82,7 +83,7 @@ only validates, sets block defaults for the two `PLAYOUT_ALLOW_EMPTY`/`PLAYOUT_I
 | `WHEP_TURN_CA_FILE` | unset | no | Extra PEM CA for `turns:` (needs a mounted file) |
 | `WHEP_STUN_URLS` | unset | no | `stun:` URLs (UDP; useless in relay-only) |
 | `WHEP_MAX_VIEWERS` | `4` | no | 1..=50 |
-| `MONITOR_SRT_VIEW_URL` | unset | no | SRT address viewers can play the program from; the supported way to publish a viewer address. Shown on `/monitor` (with CPU and memory graphs from `GET /monitor/stats`) only to callers with the bearer token. May hold a passphrase: use a secret. If unset and `PLAYOUT_SRT_URI` is an SRT Splice style address (`streamid=#!::...,m=publish`), the `m=request` counterpart is shown and marked as derived (`srt_view_url_derived: true`), since viewers may not reach that host |
+| `MONITOR_SRT_VIEW_URL` | unset | no | SRT address viewers can play the program from; the supported way to publish a viewer address. Shown on `/monitor` (with CPU and memory graphs from `GET /monitor/stats`) only to callers with a bearer token (control or `MONITOR_VIEW_TOKEN`). May hold a passphrase: use a secret. If unset and `PLAYOUT_SRT_URI` is an SRT Splice style address (`streamid=#!::...,m=publish`), the `m=request` counterpart is shown and marked as derived (`srt_view_url_derived: true`), since viewers may not reach that host |
 | `WHEP_VIDEO_SIZE` / `WHEP_VIDEO_FPS` / `WHEP_VIDEO_KBPS` / `WHEP_AUDIO_KBPS` / `WHEP_KEYINT_S` | `640x360` / `15` / `800` / `64` / `2` | no | Monitor encode settings |
 | `WHEP_CORS_ORIGINS` | `*` | no | Comma list |
 | `WHEP_CONNECT_TIMEOUT_MS` / `WHEP_GATHER_TIMEOUT_MS` / `WHEP_IDLE_TIMEOUT_MS` | `20000` / `4000` / `10000` | no | Session timeouts |
@@ -116,11 +117,11 @@ What an admin sets when importing the block (the OSC builder takes a public GitH
 | Health / readiness | `GET /health` (liveness), `GET /ready`; the image has a `HEALTHCHECK` on `/ready` |
 | Memory | `memory-mib` `1024` (proposal, 512 is too small for two encoders; verify under load) |
 | CPU | 1 vCPU minimum, 2 recommended (x264 program encode plus monitor encode) |
-| Public paths (`public-paths`) | `^/monitor,^/whep,^/health,^/ready,^/version` (viewer page, WHEP signalling and probes). `/whep` must be public because the viewer page calls it with `fetch()`, which cannot follow the OSC auth-gate redirect; it is protected by the bearer token (`CONTROL_API_TOKEN`), so **always set `ControlApiToken`**. The rest of the control API stays behind the gate |
+| Public paths (`public-paths`) | `^/monitor,^/whep,^/health,^/ready,^/version` (viewer page, WHEP signalling and probes). `/whep` must be public because the viewer page calls it with `fetch()`, which cannot follow the OSC auth-gate redirect; it is protected by the bearer token (`CONTROL_API_TOKEN`, or the view-only `MONITOR_VIEW_TOKEN` for monitor links), so **always set `ControlApiToken`**. The rest of the control API stays behind the gate |
 | API docs path | `/openapi.json` (JSON, not an HTML UI) |
 | UDP / node ports | none |
 | Mandatory options | `name`, `PlayoutSrtUri` |
-| Sensitive options (as `{{secrets.NAME}}`) | `PlayoutSrtUri` (may carry the passphrase), `ControlApiToken`, `TamsApiToken`, `OscAccessToken`, `WhepTurnCredential`, `WhepTurnSecret` |
+| Sensitive options (as `{{secrets.NAME}}`) | `PlayoutSrtUri` (may carry the passphrase), `ControlApiToken`, `MonitorViewToken`, `TamsApiToken`, `OscAccessToken`, `WhepTurnCredential`, `WhepTurnSecret` |
 | Recommended for WebRTC | `WhepTurnUrls` (relay-only is then selected automatically) with credentials or a TURN secret |
 
 Option names map to environment variables by converting PascalCase to UPPER_SNAKE_CASE (`PlayoutSrtUri` is

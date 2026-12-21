@@ -224,6 +224,17 @@ The `whepserversrc` element is not available in our GStreamer install; `srtsink`
 - **D7 auth:** `GET /monitor` (static viewer page, no secrets) is open. `/whep*` uses the same optional bearer as the
   control API; the viewer page takes the token from the URL fragment (`#token=`), which is never sent to the server.
   `OPTIONS /whep` is always open and, when a token is set, returns ICE server `Link` headers without credentials.
+  *Amendment (issue #6, view-only token):* a second optional static bearer, `MONITOR_VIEW_TOKEN` (block option
+  `MonitorViewToken`, a secret), separate from `CONTROL_API_TOKEN`. Every HTTP route has one scope:
+  `open` = `GET /monitor`, `GET`/`OPTIONS /whep`, `OPTIONS /whep/{id}`, `/health`, `/ready`, `/version`,
+  `/openapi.json` (behind the OSC gate on the block); `view` = `/monitor/status`, `/monitor/stats`,
+  `POST /whep`, `PATCH`/`DELETE /whep/{id}`, and the TURN credentials in the discovery `Link` headers;
+  `control` = `/playlist` (GET/PUT/PATCH), `POST /take`, `POST /cut`, `GET /status`, `GET /events`.
+  `view` accepts either token, `control` only `CONTROL_API_TOKEN` (both compared in constant time, never logged).
+  With no view token the behaviour is unchanged (view follows the control token; open when that is unset). With a
+  view token and no control token, `view` requires the view token, `control` stays open and a startup warning says
+  so. `/monitor/stats` is view-level by owner decision: a view-token holder sees the SRT view address and any
+  passphrase in it, so the view token is a viewer credential and must be stored as a secret.
 - **D8 TURN REST credentials:** `username = "<unix_expiry>:<label>"`, `credential = base64(HMAC-SHA1(secret, username))`,
   minted per session (`WHEP_TURN_SECRET`, TTL `WHEP_TURN_CRED_TTL_S`); static credentials are supported as well.
 - **D9 relay-only is first class:** `WHEP_ICE_TRANSPORT_POLICY=relay` makes the answer contain only `typ relay`

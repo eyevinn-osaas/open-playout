@@ -92,6 +92,10 @@ pub struct WhepConfig {
     /// `srt_view_url` was derived from the output address (`PlayoutSrtUri`), not set with
     /// `MONITOR_SRT_VIEW_URL`; the viewer marks it, since viewers may not reach that host.
     pub srt_view_url_derived: bool,
+    /// `MONITOR_VIEW_TOKEN`: view-only bearer for the `view` scope (`/monitor/status`,
+    /// `/monitor/stats`, `POST`/`PATCH`/`DELETE /whep`, TURN credentials on discovery). Accepted next
+    /// to the control token, never on control routes. `None` = only the control token (as before).
+    pub view_token: Option<SecretString>,
 }
 
 /// What `control::router` needs to mount the WHEP surface.
@@ -180,13 +184,11 @@ impl WhepState {
 }
 
 /// Builds the WHEP routes. State is applied inside, so this merges into any parent router.
-/// `token` is the control API token (D7): required on POST/PATCH/DELETE/status when set.
-///
-/// This is the same credential that authorises `/playlist`, `/take` and `/cut`; there is no separate
-/// view-only token. On the Liivo block the OSC auth gate sits in front of the control routes and
-/// `/whep` and `/monitor*` are public paths, so here the token is the only check. Without the
-/// gate, anyone holding a monitor link (`#token=`) also controls the channel (see README, "Who can
-/// reach what").
+/// `token` is the control API token (D7). The `view` scope (`/monitor/status`, `/monitor/stats`,
+/// POST/PATCH/DELETE `/whep`, TURN credentials on discovery) accepts it or the view-only
+/// `WhepConfig::view_token` (`MONITOR_VIEW_TOKEN`); the view token never authorises control routes.
+/// When neither is set the view scope is open. On the Liivo block `/whep` and `/monitor*` are
+/// public paths, so here the tokens are the only check (see README, "Who can reach what").
 pub fn router<S: Clone + Send + Sync + 'static>(
     cfg: Arc<WhepConfig>,
     monitor: MonitorHandle,
@@ -216,6 +218,33 @@ fn router_with<S: Clone + Send + Sync + 'static>(
     state.spawn_event_task();
     state.sampler.spawn();
     handlers::routes(state)
+}
+
+/// A mounted monitor on a fake `MonitorHandle` for router-level tests elsewhere in the crate.
+#[cfg(test)]
+pub(crate) fn test_wiring(view_token: Option<&str>) -> WhepWiring {
+    use playout_pipeline::monitor::FakeBehavior;
+    WhepWiring {
+        cfg: Arc::new(WhepConfig {
+            enabled: true,
+            cors_origins: vec!["*".into()],
+            ice: IceSettings {
+                policy: IcePolicy::All,
+                stun_urls: vec![],
+                turn_urls: vec![],
+                static_cred: None,
+                rest: None,
+                tls_ca_file: None,
+                allow_udp: false,
+            },
+            max_body_bytes: 64 * 1024,
+            shims: Arc::new(TlsShims::none()),
+            srt_view_url: None,
+            srt_view_url_derived: false,
+            view_token: view_token.map(SecretString::new),
+        }),
+        monitor: MonitorHandle::fake(FakeBehavior::accept(4)),
+    }
 }
 
 #[cfg(test)]

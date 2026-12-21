@@ -3,7 +3,7 @@
   "info": {
     "title": "Open Playout control API",
     "version": "0.1.0",
-    "description": "Live playlist control. Errors are application/problem+json with a stable `code`. If CONTROL_API_TOKEN is set every control route needs `Authorization: Bearer <token>`; /health, /ready, /version and /openapi.json are open. Bodies are limited to 1 MiB. Hand-maintained; a test asserts that every route and error code is documented."
+    "description": "Live playlist control. Errors are application/problem+json with a stable `code`. If CONTROL_API_TOKEN is set every control route (scope `control`: /playlist, /take, /cut, /status, /events) needs `Authorization: Bearer <token>`; the monitor routes (scope `view`: /monitor/status, /monitor/stats, /whep) also accept the view-only MONITOR_VIEW_TOKEN, which grants the SRT view address (and any passphrase) but never the control routes; /health, /ready, /version and /openapi.json are open. Bodies are limited to 1 MiB. Hand-maintained; a test asserts that every route and error code is documented."
   },
   "security": [
     {
@@ -789,7 +789,7 @@
             "description": "Monitor status"
           },
           "401": {
-            "description": "unauthorized: missing/invalid bearer token (only when CONTROL_API_TOKEN is set)",
+            "description": "unauthorized: missing/invalid bearer token (only when CONTROL_API_TOKEN or MONITOR_VIEW_TOKEN is set); scope `view`",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -798,19 +798,21 @@
               }
             }
           }
-        }
+        },
+        "description": "Scope `view`: accepts CONTROL_API_TOKEN or MONITOR_VIEW_TOKEN (view-only; never accepted on control routes). Open only when neither is set."
       }
     },
     "/whep": {
       "options": {
-        "summary": "WHEP discovery and CORS preflight: ice-server Link headers (credentials only when no token is required), Accept-Post, X-Ice-Transport-Policy",
+        "summary": "WHEP discovery and CORS preflight: ice-server Link headers (credentials only when no token is required or a control/view bearer is presented), Accept-Post, X-Ice-Transport-Policy",
         "operationId": "optionsWhep",
         "security": [],
         "responses": {
           "204": {
             "description": "No content"
           }
-        }
+        },
+        "description": "Always open (scope `open`); the TURN credentials in the Link headers are scope `view`: given when neither CONTROL_API_TOKEN nor MONITOR_VIEW_TOKEN is set, or when either token is presented as the bearer."
       },
       "post": {
         "summary": "WHEP: SDP offer (application/sdp) -> 201 + SDP answer, Location, ETag, ice-server Link headers with credentials, Accept-Patch",
@@ -830,7 +832,7 @@
             }
           },
           "401": {
-            "description": "unauthorized: missing/invalid bearer token (only when CONTROL_API_TOKEN is set)",
+            "description": "unauthorized: missing/invalid bearer token (only when CONTROL_API_TOKEN or MONITOR_VIEW_TOKEN is set); scope `view`",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -889,7 +891,8 @@
               }
             }
           }
-        }
+        },
+        "description": "Scope `view`: accepts CONTROL_API_TOKEN or MONITOR_VIEW_TOKEN (view-only; never accepted on control routes). Open only when neither is set."
       },
       "get": {
         "summary": "Same as OPTIONS /whep (WHEP discovery: ice-server Link headers with credentials when the bearer is presented, X-Ice-Transport-Policy). Needed because a proxy in front may answer OPTIONS itself (the OSC ingress does) so the viewer page uses GET",
@@ -898,7 +901,8 @@
           "204": {
             "description": "No content"
           }
-        }
+        },
+        "description": "Always open (scope `open`); the TURN credentials in the Link headers are scope `view`: given when neither CONTROL_API_TOKEN nor MONITOR_VIEW_TOKEN is set, or when either token is presented as the bearer."
       }
     },
     "/whep/{id}": {
@@ -940,7 +944,7 @@
             }
           },
           "401": {
-            "description": "unauthorized: missing/invalid bearer token (only when CONTROL_API_TOKEN is set)",
+            "description": "unauthorized: missing/invalid bearer token (only when CONTROL_API_TOKEN or MONITOR_VIEW_TOKEN is set); scope `view`",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -979,7 +983,8 @@
               }
             }
           }
-        }
+        },
+        "description": "Scope `view`: accepts CONTROL_API_TOKEN or MONITOR_VIEW_TOKEN (view-only; never accepted on control routes). Open only when neither is set."
       },
       "delete": {
         "summary": "Tear down the viewer session",
@@ -999,7 +1004,7 @@
             "description": "Closed"
           },
           "401": {
-            "description": "unauthorized: missing/invalid bearer token (only when CONTROL_API_TOKEN is set)",
+            "description": "unauthorized: missing/invalid bearer token (only when CONTROL_API_TOKEN or MONITOR_VIEW_TOKEN is set); scope `view`",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -1018,13 +1023,14 @@
               }
             }
           }
-        }
+        },
+        "description": "Scope `view`: accepts CONTROL_API_TOKEN or MONITOR_VIEW_TOKEN (view-only; never accepted on control routes). Open only when neither is set."
       }
     },
     "/monitor/stats": {
       "get": {
-        "summary": "CPU and memory history (2 s samples, 5 minutes), resource limits and the SRT view address for the monitor page; bearer token required when CONTROL_API_TOKEN is set",
-        "description": "`srt_view_url` is MONITOR_SRT_VIEW_URL, the supported way to publish a viewer address. If that is unset and the output is an SRT Splice publish address, the `m=request` counterpart is returned and `srt_view_url_derived` is true; viewers may not reach that host. Both are null when there is no address. The address can carry a passphrase and is only returned with the token.",
+        "summary": "CPU and memory history (2 s samples, 5 minutes), resource limits and the SRT view address for the monitor page; bearer token (control or view) required when CONTROL_API_TOKEN or MONITOR_VIEW_TOKEN is set",
+        "description": "`srt_view_url` is MONITOR_SRT_VIEW_URL, the supported way to publish a viewer address. If that is unset and the output is an SRT Splice publish address, the `m=request` counterpart is returned and `srt_view_url_derived` is true; viewers may not reach that host. Both are null when there is no address. The address can carry a passphrase and is only returned with a token, and a MONITOR_VIEW_TOKEN holder gets it too: treat the view token as a viewer credential. Scope `view`: accepts CONTROL_API_TOKEN or MONITOR_VIEW_TOKEN (view-only; never accepted on control routes). Open only when neither is set.",
         "operationId": "getMonitorStats",
         "responses": {
           "200": {
@@ -1062,7 +1068,7 @@
             }
           },
           "401": {
-            "description": "unauthorized",
+            "description": "unauthorized: missing/invalid bearer token (only when CONTROL_API_TOKEN or MONITOR_VIEW_TOKEN is set); scope `view`",
             "content": {
               "application/problem+json": {
                 "schema": {

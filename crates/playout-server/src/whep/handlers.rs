@@ -64,16 +64,30 @@ fn ct_eq(a: &[u8], b: &[u8]) -> bool {
     a.len() == b.len() && a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
 }
 
+fn bearer(headers: &HeaderMap) -> Option<&str> {
+    headers
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.strip_prefix("Bearer "))
+}
+
+/// `view` scope: open when neither the control token nor `MONITOR_VIEW_TOKEN` is set; otherwise
+/// the bearer must match one of the configured tokens (both compared in constant time).
 fn bearer_ok(state: &WhepState, headers: &HeaderMap) -> bool {
-    match &state.token {
-        None => true,
-        Some(expected) => headers
-            .get(header::AUTHORIZATION)
-            .and_then(|v| v.to_str().ok())
-            .and_then(|v| v.strip_prefix("Bearer "))
-            .map(|t| ct_eq(t.as_bytes(), expected.as_bytes()))
-            .unwrap_or(false),
+    let view = state.cfg.view_token.as_ref().map(|t| t.expose());
+    if state.token.is_none() && view.is_none() {
+        return true;
     }
+    let Some(t) = bearer(headers) else {
+        return false;
+    };
+    // evaluate both, so the timing does not tell which token matched
+    let control = state
+        .token
+        .as_deref()
+        .is_some_and(|e| ct_eq(t.as_bytes(), e.as_bytes()));
+    let viewer = view.is_some_and(|e| ct_eq(t.as_bytes(), e.as_bytes()));
+    control | viewer
 }
 
 fn require_auth(state: &WhepState, headers: &HeaderMap) -> Result<(), ApiError> {
@@ -384,9 +398,10 @@ async fn status(State(state): State<WhepState>, headers: HeaderMap) -> Response 
 // ---- WHEP ---------------------------------------------------------------------------------------
 
 async fn options_whep(State(state): State<WhepState>, headers: HeaderMap) -> Response {
-    // Credentials only when no token is required, or when the caller proves it holds the token
-    // (the viewer page sends it on its same-origin discovery request; a CORS preflight cannot).
-    let with_creds = state.token.is_none() || bearer_ok(&state, &headers);
+    // Credentials only when no token is required, or when the caller proves it holds the control
+    // or view token (the viewer page sends it on its same-origin discovery request; a CORS
+    // preflight cannot).
+    let with_creds = bearer_ok(&state, &headers);
     let servers = client_ice_servers(&state.cfg.ice, (state.clock)(), with_creds);
     let mut resp = StatusCode::NO_CONTENT.into_response();
     let h = resp.headers_mut();

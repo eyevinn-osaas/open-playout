@@ -91,7 +91,8 @@ pub trait PlayoutControl: Send + Sync + 'static {
 #[derive(Clone, Default)]
 pub struct ControlConfig {
     /// `CONTROL_API_TOKEN`: when set, control routes require `Authorization: Bearer <token>`.
-    /// The WHEP monitor uses the same token. On Liivo the OSC auth gate additionally blocks the control
+    /// The WHEP monitor (`view` scope) accepts it too, next to `MONITOR_VIEW_TOKEN`; the view token
+    /// is never accepted here. On Liivo the OSC auth gate additionally blocks the control
     /// routes for users without a session; the server itself cannot tell (README, "Who can reach what").
     /// Never logged (no `Debug` derive on purpose).
     pub token: Option<Arc<str>>,
@@ -107,7 +108,20 @@ impl ControlConfig {
                 "CONTROL_API_TOKEN is not set: the control API has no authentication; \
                  rely on the network or the OSC gate"
             );
+            if self.view_protected() {
+                tracing::warn!(
+                    "MONITOR_VIEW_TOKEN is set but CONTROL_API_TOKEN is not: the monitor is \
+                     protected while the control API (/playlist, /take, /cut) is open"
+                );
+            }
         }
+    }
+
+    /// A view-only monitor token (`MONITOR_VIEW_TOKEN`) is configured on the mounted monitor.
+    pub fn view_protected(&self) -> bool {
+        self.whep
+            .as_ref()
+            .is_some_and(|w| w.cfg.view_token.is_some())
     }
 }
 
