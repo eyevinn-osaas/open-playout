@@ -115,6 +115,7 @@ impl ControlArgs {
                 .filter(|t| !t.is_empty())
                 .map(Arc::from),
             whep: None,
+            playlist_source: Default::default(),
         }
     }
 }
@@ -125,9 +126,11 @@ pub async fn serve<C: PlayoutControl>(
     args: &ControlArgs,
     control: Option<Arc<C>>,
     whep: Option<crate::whep::WhepWiring>,
+    playlist_source: super::PlaylistSource,
 ) -> Result<()> {
     let mut cfg = args.control_config();
     cfg.whep = whep;
+    cfg.playlist_source = playlist_source;
     cfg.warn_if_open();
     let addr: SocketAddr = format!("{}:{}", args.control_addr, args.http_port)
         .parse()

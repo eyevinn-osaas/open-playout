@@ -226,6 +226,7 @@ fn app_with(token: Option<&str>, ctl: Arc<Fake>) -> Router {
     let cfg = ControlConfig {
         token: token.map(Arc::from),
         whep: None,
+        ..Default::default()
     };
     router(&cfg, Some(ctl))
 }
@@ -614,6 +615,29 @@ async fn status_and_events() {
 }
 
 #[tokio::test]
+async fn status_reports_each_playlist_source() {
+    use super::PlaylistSource;
+    for (src, want) in [
+        (PlaylistSource::File, "file"),
+        (PlaylistSource::Json, "json"),
+        (PlaylistSource::Url, "url"),
+        (PlaylistSource::Empty, "empty"),
+    ] {
+        let cfg = ControlConfig {
+            playlist_source: src,
+            ..Default::default()
+        };
+        let app = router(&cfg, Some(Fake::new(&[("A", 30)])));
+        let (s, v, _, _) = call_h(app, "GET", "/status", None, &[], vec![]).await;
+        assert_eq!(s, StatusCode::OK);
+        assert_eq!(v["playlist_source"], want);
+        // Additive: the core view fields are still at the top level.
+        assert_eq!(v["on_air"]["slot"]["item_id"], "A");
+        assert!(v["timeline_origin_unix_ns"].is_i64());
+    }
+}
+
+#[tokio::test]
 async fn bearer_token_protects_control_routes_only() {
     let (s, v, _) = call(app(Some("s3cret")), "GET", "/status", None, vec![]).await;
     assert_eq!(
@@ -692,6 +716,7 @@ fn app_scoped(control: Option<&str>, view: Option<&str>) -> Router {
     let cfg = ControlConfig {
         token: control.map(Arc::from),
         whep: Some(crate::whep::test_wiring(view)),
+        ..Default::default()
     };
     router(&cfg, Some(Fake::new(&[("A", 30), ("B", 30), ("C", 30)])))
 }
@@ -807,6 +832,7 @@ async fn tokens_never_reach_the_logs_and_open_control_is_warned() {
     let cfg = ControlConfig {
         token: None,
         whep: Some(crate::whep::test_wiring(Some(VIEW))),
+        ..Default::default()
     };
     cfg.warn_if_open();
     let app = app_scoped(Some(CONTROL), Some(VIEW));

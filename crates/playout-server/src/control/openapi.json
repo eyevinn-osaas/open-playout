@@ -1467,6 +1467,11 @@
             "type": "integer",
             "format": "int64"
           },
+          "playlist_source": {
+            "type": "string",
+            "enum": ["file", "json", "url", "empty"],
+            "description": "Initial playlist source of this process (--playlist file, PLAYOUT_PLAYLIST_JSON, PLAYOUT_PLAYLIST_URL, or empty). The server keeps no state: a restarted instance comes back with this playlist, and timeline_origin_unix_ns changes on every new process."
+          },
           "live_head_lag_ns": {
             "type": "integer",
             "format": "int64",

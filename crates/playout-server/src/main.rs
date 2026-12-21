@@ -9,6 +9,7 @@ mod whep;
 
 use anyhow::{bail, Context, Result};
 use clap::{Parser, Subcommand};
+use control::PlaylistSource;
 use playout_core::Playlist;
 use playout_pipeline::SchedulerDriver;
 use playout_pipeline::{
@@ -214,6 +215,11 @@ async fn run(cli: Cli) -> Result<i32> {
             }
             playout_pipeline::init()?;
             let srt = SrtConfig::parse(&srt_uri)?;
+            let pl_source = playlist_source(
+                playlist.as_deref(),
+                playlist_json.as_deref(),
+                playlist_url.as_deref(),
+            );
             let pl = load_playlist(
                 playlist.as_deref(),
                 playlist_json.as_deref(),
@@ -294,7 +300,9 @@ async fn run(cli: Cli) -> Result<i32> {
             let ctl = Arc::new(controller);
             let ctl_http = ctl.clone();
             tokio::spawn(async move {
-                if let Err(e) = control::serve(&http_args, Some(ctl_http), whep_wiring).await {
+                if let Err(e) =
+                    control::serve(&http_args, Some(ctl_http), whep_wiring, pl_source).await
+                {
                     tracing::error!("{e:#}; continuing without the HTTP control API");
                 }
             });
@@ -345,6 +353,21 @@ async fn load_playlist(
     url: Option<&str>,
     allow_empty: bool,
 ) -> Result<Playlist> {
+    let source = playlist_source(path, json, url);
+    if source == PlaylistSource::Empty && allow_empty {
+        tracing::info!(
+            playlist_source = source.as_str(),
+            "initial playlist source: empty (black/silence until PUT /playlist); the server keeps \
+             no state, so a playlist from a previous process is not restored"
+        );
+    } else if source != PlaylistSource::Empty {
+        // Only the kind of source: never the URL (may carry a token) or the JSON content.
+        tracing::info!(
+            playlist_source = source.as_str(),
+            "initial playlist source: {}",
+            source.as_str()
+        );
+    }
     let text = if let Some(p) = path {
         std::fs::read_to_string(p).with_context(|| format!("reading {}", p.display()))?
     } else if let Some(j) = json.filter(|j| !j.trim().is_empty()) {
@@ -362,6 +385,23 @@ async fn load_playlist(
         Playlist::from_json(&text)
     };
     pl.context("invalid playlist")
+}
+
+/// Which initial playlist source applies, in the precedence `load_playlist` uses.
+fn playlist_source(
+    path: Option<&std::path::Path>,
+    json: Option<&str>,
+    url: Option<&str>,
+) -> PlaylistSource {
+    if path.is_some() {
+        PlaylistSource::File
+    } else if json.is_some_and(|j| !j.trim().is_empty()) {
+        PlaylistSource::Json
+    } else if url.is_some_and(|u| !u.trim().is_empty()) {
+        PlaylistSource::Url
+    } else {
+        PlaylistSource::Empty
+    }
 }
 
 fn empty_playlist() -> Playlist {
@@ -473,6 +513,24 @@ mod tests {
                 .is_err(),
             "default stays: playlist has no items"
         );
+    }
+
+    #[test]
+    fn playlist_source_follows_load_precedence() {
+        let f = Some(std::path::Path::new("/x.json"));
+        assert_eq!(
+            playlist_source(f, Some("{}"), Some("http://u")),
+            PlaylistSource::File
+        );
+        assert_eq!(
+            playlist_source(None, Some("{}"), Some("http://u")),
+            PlaylistSource::Json
+        );
+        assert_eq!(
+            playlist_source(None, Some(" "), Some("http://u")),
+            PlaylistSource::Url
+        );
+        assert_eq!(playlist_source(None, None, Some("")), PlaylistSource::Empty);
     }
 
     #[tokio::test]

@@ -194,7 +194,8 @@ Pass sensitive options as `{{secrets.NAME}}` references. The image publishes no 
 - Program format defaults to 1280x720@25, 48 kHz stereo; there is no scaling, frame-rate or audio conversion, so media
   must be prepared in that format. Other formats via `PLAYOUT_FORMAT` have had little testing.
 - No separate audio flows (`audio_flows` is rejected); only MPEG-TS (H.264/AAC) and the gateway's muxed multi flows.
-- No persistence: edits are lost on restart, and the initial playlist must be supplied again.
+- No persistence: edits are lost on restart, and the initial playlist must be supplied again. A restarted instance comes back with its initial playlist (it keeps no state; `/status` reports
+  it as `playlist_source`), and `timeline_origin_unix_ns` in `/status` changes on every new process.
 - WHEP: ICE restart is not supported (501); the first viewer starts the monitor encoders (resource growth while
   watched); `turns:` needs the built-in TLS shim; only one H.264/Opus offer shape is accepted.
 - Without `CONTROL_API_TOKEN` the control API is unauthenticated.

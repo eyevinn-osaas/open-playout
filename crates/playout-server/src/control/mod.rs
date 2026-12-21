@@ -98,6 +98,34 @@ pub struct ControlConfig {
     pub token: Option<Arc<str>>,
     /// WHEP confidence monitor (M4); `None` = not mounted (monitor disabled or not wired).
     pub whep: Option<crate::whep::WhepWiring>,
+    /// Where the initial playlist came from, reported as `playlist_source` in `GET /status`.
+    pub playlist_source: PlaylistSource,
+}
+
+/// Source of the initial playlist at process start. The server keeps no state (ADR 0001 §12),
+/// so a restarted instance always comes back with this playlist, not with later edits.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PlaylistSource {
+    /// `--playlist` file.
+    File,
+    /// `PLAYOUT_PLAYLIST_JSON`.
+    Json,
+    /// `PLAYOUT_PLAYLIST_URL`.
+    Url,
+    /// None configured (`PLAYOUT_ALLOW_EMPTY`): black/silence until `PUT /playlist`.
+    #[default]
+    Empty,
+}
+
+impl PlaylistSource {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            PlaylistSource::File => "file",
+            PlaylistSource::Json => "json",
+            PlaylistSource::Url => "url",
+            PlaylistSource::Empty => "empty",
+        }
+    }
 }
 
 impl ControlConfig {
@@ -128,7 +156,10 @@ impl ControlConfig {
 /// Build the router. `control = None` means the pipeline is not up yet (`/ready` answers 503).
 pub fn router<C: PlayoutControl>(cfg: &ControlConfig, control: Option<Arc<C>>) -> Router {
     use axum::routing::post;
-    let state = Arc::new(AppState { control });
+    let state = Arc::new(AppState {
+        control,
+        playlist_source: cfg.playlist_source,
+    });
 
     let protected = Router::new()
         .route(

@@ -136,7 +136,20 @@ pub async fn post_cut<C: PlayoutControl>(
 
 pub async fn get_status<C: PlayoutControl>(State(st): St<C>) -> Result<Response, ApiError> {
     let v = control(&st)?.view();
-    Ok(with_etag(StatusCode::OK, v.revision, &v))
+    let body = StatusBody {
+        view: &v,
+        playlist_source: st.playlist_source.as_str(),
+    };
+    Ok(with_etag(StatusCode::OK, v.revision, &body))
+}
+
+/// `GET /status` body: the core `ControlView` plus server-side fields, so `playout-core`
+/// stays untouched.
+#[derive(Serialize)]
+struct StatusBody<'a> {
+    #[serde(flatten)]
+    view: &'a playout_core::control::ControlView,
+    playlist_source: &'static str,
 }
 
 pub async fn get_events<C: PlayoutControl>(

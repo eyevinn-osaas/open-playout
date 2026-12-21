@@ -3,7 +3,9 @@
 Image: built from the root `Dockerfile` (a prebuilt `ghcr.io/eyevinn/open-playout` image is planned for version tags, not published yet).
 Catalog metadata: `catalog/service.json`. Design rules: ADR 0001 section 10.
 
-- Non-root (uid 10001), stateless (nothing persisted; `/tmp` only holds the fetched playlist and the GStreamer registry).
+- Non-root (uid 10001), stateless (nothing persisted; `/tmp` only holds the fetched playlist and the GStreamer registry). A restarted
+  instance comes back with its initial playlist (`playlist_source` in `/status`), and `timeline_origin_unix_ns`
+  in `/status` changes on every new process.
 - One HTTP port (`HTTP_PORT`, default 8080): control API, WHEP (`/whep`), viewer (`/monitor`), `GET /health`
   (liveness), `GET /ready` (503 until the pipeline runs), `GET /version`, `GET /openapi.json`.
 - **No UDP is published.** SRT is caller mode (outbound, towards `eyevinn-srt-splice`); the WebRTC monitor is
