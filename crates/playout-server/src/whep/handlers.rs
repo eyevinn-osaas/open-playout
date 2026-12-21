@@ -345,6 +345,8 @@ async fn stats(State(state): State<WhepState>, headers: HeaderMap) -> Response {
         "samples": samples,
         "limits": limits,
         "srt_view_url": state.cfg.srt_view_url.as_ref().map(|u| u.expose()),
+        // null together with `srt_view_url`
+        "srt_view_url_derived": state.cfg.srt_view_url.as_ref().map(|_| state.cfg.srt_view_url_derived),
     });
     let mut resp = (StatusCode::OK, axum::Json(body)).into_response();
     resp.headers_mut()

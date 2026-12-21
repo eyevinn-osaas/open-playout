@@ -1023,11 +1023,43 @@
     },
     "/monitor/stats": {
       "get": {
-        "summary": "CPU and memory history (2 s samples, 5 minutes), resource limits and the configured SRT view address (MONITOR_SRT_VIEW_URL) for the monitor page; bearer token required when CONTROL_API_TOKEN is set",
+        "summary": "CPU and memory history (2 s samples, 5 minutes), resource limits and the SRT view address for the monitor page; bearer token required when CONTROL_API_TOKEN is set",
+        "description": "`srt_view_url` is MONITOR_SRT_VIEW_URL, the supported way to publish a viewer address. If that is unset and the output is an SRT Splice publish address, the `m=request` counterpart is returned and `srt_view_url_derived` is true; viewers may not reach that host. Both are null when there is no address. The address can carry a passphrase and is only returned with the token.",
         "operationId": "getMonitorStats",
         "responses": {
           "200": {
-            "description": "JSON"
+            "description": "JSON",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "interval_s": {
+                      "type": "integer"
+                    },
+                    "samples": {
+                      "type": "array",
+                      "items": {
+                        "type": "object"
+                      }
+                    },
+                    "limits": {
+                      "type": "object"
+                    },
+                    "srt_view_url": {
+                      "type": "string",
+                      "nullable": true,
+                      "description": "SRT address viewers can play the program from; may carry a passphrase"
+                    },
+                    "srt_view_url_derived": {
+                      "type": "boolean",
+                      "nullable": true,
+                      "description": "true when srt_view_url was derived from the output address instead of MONITOR_SRT_VIEW_URL; null when srt_view_url is null"
+                    }
+                  }
+                }
+              }
+            }
           },
           "401": {
             "description": "unauthorized",

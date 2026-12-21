@@ -36,6 +36,7 @@ fn cfg(ice: IceSettings, origins: &[&str]) -> Arc<WhepConfig> {
         max_body_bytes: 64 * 1024,
         shims: Arc::new(TlsShims::none()),
         srt_view_url: Some(SecretString::new("srt://view.example:9000?streamid=v")),
+        srt_view_url_derived: false,
     })
 }
 
@@ -255,8 +256,51 @@ async fn stats_needs_the_token_and_carries_the_srt_url() {
     assert_eq!(st, StatusCode::OK);
     let v: serde_json::Value = serde_json::from_str(&body).unwrap();
     assert_eq!(v["srt_view_url"], "srt://view.example:9000?streamid=v");
+    assert_eq!(v["srt_view_url_derived"], false);
     assert!(v["samples"].is_array());
     assert_eq!(v["interval_s"], 2);
+}
+
+/// `GET /monitor/stats` for a server started with `args` and output address `srt_uri`.
+async fn stats_for(args: &[&str], srt_uri: &str) -> serde_json::Value {
+    use clap::Parser;
+    #[derive(Parser)]
+    struct W {
+        #[command(flatten)]
+        w: WhepArgs,
+    }
+    let mut w = W::try_parse_from(args).unwrap().w;
+    w.default_srt_view_url(srt_uri);
+    let c = Arc::new(w.whep_config().unwrap());
+    let a = app(
+        c,
+        MonitorHandle::fake(FakeBehavior::accept(4)),
+        Some(SENTINEL_TOKEN),
+    );
+    let req = Request::get("/monitor/stats")
+        .header(header::AUTHORIZATION, format!("Bearer {SENTINEL_TOKEN}"))
+        .body(Body::empty())
+        .unwrap();
+    let (st, _, body) = send(&a, req).await;
+    assert_eq!(st, StatusCode::OK);
+    serde_json::from_str(&body).unwrap()
+}
+
+#[tokio::test]
+async fn stats_marks_a_derived_srt_view_url() {
+    let splice = "srt://h.example:30055?streamid=%23!%3A%3Ar%3Dabc%2Cm%3Dpublish";
+    // explicit MONITOR_SRT_VIEW_URL wins and is not marked
+    let v = stats_for(&["x", "--monitor-srt-view-url", "srt://view:1"], splice).await;
+    assert_eq!(v["srt_view_url"], "srt://view:1");
+    assert_eq!(v["srt_view_url_derived"], false);
+    // derived from an SRT Splice publish address
+    let v = stats_for(&["x"], splice).await;
+    assert!(v["srt_view_url"].as_str().unwrap().contains("m%3Drequest"));
+    assert_eq!(v["srt_view_url_derived"], true);
+    // nothing to show: both null, like `srt_view_url` when absent
+    let v = stats_for(&["x"], "srt://h:1?streamid=plain").await;
+    assert!(v["srt_view_url"].is_null());
+    assert!(v["srt_view_url_derived"].is_null());
 }
 
 #[tokio::test]
@@ -503,6 +547,12 @@ async fn status_and_viewer_page() {
         .unwrap()
         .contains("default-src 'self'"));
     assert!(html.contains("RTCPeerConnection"));
+    // without #token=, TURN servers come without credentials: the viewer stops with a clear message
+    let guard = html
+        .find("TURN credentials are only given with the token")
+        .expect("no-token TURN guard");
+    assert!(html.contains("this monitor needs #token=... in the URL"));
+    assert!(guard < html.find("new RTCPeerConnection").unwrap());
     assert!(
         !html.contains("http://") && !html.contains("https://"),
         "no external assets"

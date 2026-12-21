@@ -136,10 +136,11 @@ Consequences:
 - The token in `#token=` is not sent to the server, but it stays in browser history and in copied links, and it cannot
   be revoked for one person. Rotate `CONTROL_API_TOKEN` if a link leaks. Without a token the monitor still loads but
   shows a TURN error, because no TURN credentials are issued.
-- The monitor page shows an SRT address to token holders. Unless `MONITOR_SRT_VIEW_URL` is set it is derived from
-  `PlayoutSrtUri`: same host, port and parameters, with `m=publish` turned into `m=request`. Viewers can only use it if
-  that host is reachable from where they are, so point the output at a publicly reachable SRT Splice or set
-  `MONITOR_SRT_VIEW_URL` to the address viewers should use.
+- The monitor page shows an SRT address to token holders. `MONITOR_SRT_VIEW_URL` is the supported way to publish it.
+  The address can carry a passphrase, so store it as a secret; it is only returned with the token. Unless it is set the
+  address is derived from `PlayoutSrtUri`: same host, port and parameters, with `m=publish` turned into `m=request`.
+  The page marks a derived address (`srt_view_url_derived` in `GET /monitor/stats`), since viewers can only use it if
+  that host is reachable from where they are.
 
 ## SCTE-35
 

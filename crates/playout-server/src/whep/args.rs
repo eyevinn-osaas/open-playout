@@ -65,6 +65,10 @@ pub struct WhepArgs {
     /// May contain a passphrase.
     #[arg(long, env = "MONITOR_SRT_VIEW_URL", hide_env_values = true)]
     pub monitor_srt_view_url: Option<String>,
+    /// Set by [`WhepArgs::default_srt_view_url`] when `monitor_srt_view_url` was derived from the
+    /// output address rather than given as `MONITOR_SRT_VIEW_URL`.
+    #[arg(skip)]
+    pub monitor_srt_view_url_derived: bool,
     #[arg(long, env = "WHEP_CONNECT_TIMEOUT_MS", default_value_t = 20_000)]
     pub whep_connect_timeout_ms: u64,
     #[arg(long, env = "WHEP_GATHER_TIMEOUT_MS", default_value_t = 4_000)]
@@ -223,6 +227,7 @@ impl WhepArgs {
                 .as_ref()
                 .filter(|u| !u.trim().is_empty())
                 .map(|u| SecretString::new(u.clone())),
+            srt_view_url_derived: self.monitor_srt_view_url_derived,
         })
     }
 
@@ -235,6 +240,7 @@ impl WhepArgs {
             .is_none_or(str::is_empty)
         {
             self.monitor_srt_view_url = derive_srt_view_url(srt_uri);
+            self.monitor_srt_view_url_derived = self.monitor_srt_view_url.is_some();
         }
     }
 
@@ -395,11 +401,13 @@ mod tests {
         let mut w = W::try_parse_from(["x"]).unwrap().w;
         w.default_srt_view_url(u);
         assert!(w.monitor_srt_view_url.unwrap().contains("m%3Drequest"));
+        assert!(w.monitor_srt_view_url_derived);
         let mut set = W::try_parse_from(["x", "--monitor-srt-view-url", "srt://custom:1"])
             .unwrap()
             .w;
         set.default_srt_view_url(u);
         assert_eq!(set.monitor_srt_view_url.as_deref(), Some("srt://custom:1"));
+        assert!(!set.monitor_srt_view_url_derived);
     }
 
     #[test]

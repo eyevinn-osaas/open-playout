@@ -89,6 +89,9 @@ pub struct WhepConfig {
     /// SRT address a viewer can play the program from (`MONITOR_SRT_VIEW_URL`); shown on the
     /// monitor page to callers holding the bearer token only (it may carry a passphrase).
     pub srt_view_url: Option<SecretString>,
+    /// `srt_view_url` was derived from the output address (`PlayoutSrtUri`), not set with
+    /// `MONITOR_SRT_VIEW_URL`; the viewer marks it, since viewers may not reach that host.
+    pub srt_view_url_derived: bool,
 }
 
 /// What `control::router` needs to mount the WHEP surface.
