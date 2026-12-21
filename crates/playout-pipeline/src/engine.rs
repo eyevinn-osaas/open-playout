@@ -18,7 +18,7 @@
 
 use crate::clip::{ClipDecoder, ClipError, ClipSpec, QueueSizes};
 use crate::format::{ProgramFormat, AUDIO_CHUNK_SAMPLES};
-use crate::program::{ProgramConfig, ProgramPipeline};
+use crate::program::{InputDrops, ProgramConfig, ProgramPipeline, INPUT_MAX_TIME};
 use crate::status::{CurrentItem, EventKind, PlayState, PlayoutStatus, StatusHandle};
 use anyhow::Result;
 use gstreamer as gst;
@@ -38,6 +38,11 @@ const FORCE_IDR_AT_ITEM_START: bool = false;
 /// Minimum video frames between two injected SCTE-35 sections.
 const SCTE_MIN_FRAME_SPACING: u64 = 2;
 
+/// Video queued at the program input beyond which the encoder counts as behind real time. A
+/// healthy encoder takes frames as they arrive (the engine lead sits downstream of the encoder),
+/// so this is well above normal jitter and below [`INPUT_MAX_TIME`], where drops start.
+const INPUT_BACKLOG_WARN: gst::ClockTime =
+    gst::ClockTime::from_nseconds(INPUT_MAX_TIME.nseconds() / 2);
 const FILL_MARGIN: gst::ClockTime = gst::ClockTime::from_mseconds(100);
 
 /// Everything a clip opener needs; handed to [`ClipOpen::open`] on the clip-open thread.
@@ -475,6 +480,10 @@ struct Engine {
     last_video_filler: bool,
     a_underflow: bool,
     last_backlog_warn: Option<Instant>,
+    /// Last raw appsrc `dropped` counters seen (they restart from 0 if the element is reset).
+    input_drops_seen: InputDrops,
+    /// Total input drops (video + audio) at the last "behind real time" warning.
+    drops_at_last_warn: u64,
     /// When the engine was created (idle-start grace in commanded mode).
     born: Instant,
     black: gst::Buffer,
@@ -584,6 +593,8 @@ impl Engine {
             last_video_filler: true,
             a_underflow: false,
             last_backlog_warn: None,
+            input_drops_seen: InputDrops::default(),
+            drops_at_last_warn: 0,
             born: Instant::now(),
             cm: None,
         }
@@ -1309,6 +1320,38 @@ impl Engine {
 
     // ---- slot emission ----------------------------------------------------------
 
+    /// Samples the program input queue: accumulates appsrc drops into the status and warns
+    /// (rate-limited) when the encoder is behind real time.
+    fn check_input_backlog(&mut self) {
+        let backlog = self.program.video_backlog_time();
+        let raw = self.program.input_drops();
+        let delta = |cur: u64, seen: u64| if cur >= seen { cur - seen } else { cur };
+        let dv = delta(raw.video_frames, self.input_drops_seen.video_frames);
+        let da = delta(raw.audio_chunks, self.input_drops_seen.audio_chunks);
+        self.input_drops_seen = raw;
+        let mut total = 0;
+        self.status.update(|s| {
+            s.input_dropped_video_frames += dv;
+            s.input_dropped_audio_chunks += da;
+            s.input_backlog = backlog;
+            total = s.input_dropped_video_frames + s.input_dropped_audio_chunks;
+        });
+        let dropped = total - self.drops_at_last_warn;
+        if (backlog > INPUT_BACKLOG_WARN || dropped > 0)
+            && self
+                .last_backlog_warn
+                .is_none_or(|t| t.elapsed() > Duration::from_secs(5))
+        {
+            self.last_backlog_warn = Some(Instant::now());
+            self.drops_at_last_warn = total;
+            tracing::warn!(
+                backlog_ms = backlog.mseconds(),
+                dropped_since_last_warning = dropped,
+                "encoder is behind real time; program input backlog is growing"
+            );
+        }
+    }
+
     fn tick(&mut self, now: gst::ClockTime) {
         let lead = gst::ClockTime::from_nseconds(self.cfg.lead.as_nanos() as u64);
         let horizon = now + lead;
@@ -1318,14 +1361,7 @@ impl Engine {
             tracing::warn!("program timeline fell behind the clock; resynchronising");
             self.init_cursors(now);
         }
-        if self.program.video_backlog_bytes() > 128 * 1024 * 1024
-            && self
-                .last_backlog_warn
-                .is_none_or(|t| t.elapsed() > Duration::from_secs(5))
-        {
-            self.last_backlog_warn = Some(Instant::now());
-            tracing::warn!("program input backlog is large; output is not keeping up");
-        }
+        self.check_input_backlog();
 
         self.check_ready();
         while self.fmt.video_pts(self.v_n) <= horizon {

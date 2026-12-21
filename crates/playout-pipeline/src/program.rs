@@ -164,6 +164,18 @@ pub struct ProgramPipeline {
     drain_grace: Duration,
 }
 
+/// Time bound of each program input `appsrc` (the engine runs [`crate::PlayoutConfig`]'s `lead`,
+/// 500 ms by default, ahead of the clock). When the encoder falls behind real time the oldest
+/// queued buffers are dropped (`leaky-type=downstream`) instead of the queue growing.
+pub const INPUT_MAX_TIME: gst::ClockTime = gst::ClockTime::from_seconds(1);
+
+/// Buffers dropped at the program inputs since the pipeline was built (appsrc `dropped`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct InputDrops {
+    pub video_frames: u64,
+    pub audio_chunks: u64,
+}
+
 fn make(factory: &str, name: &str) -> Result<gst::Element> {
     gst::ElementFactory::make(factory)
         .name(name)
@@ -186,7 +198,11 @@ impl ProgramPipeline {
             src.set_is_live(true);
             src.set_do_timestamp(false);
             src.set_block(false);
-            // Overload protection: drop oldest rather than grow without bound.
+            // Overload protection: drop oldest rather than grow without bound. The bound is
+            // primarily time (independent of frame size; buffers carry PTS + duration so appsrc
+            // can measure it), with the byte limit kept as a hard ceiling.
+            // (Set as properties: the typed setters need the gstreamer-app `v1_20` feature.)
+            src.set_property("max-time", INPUT_MAX_TIME.nseconds());
             src.set_max_bytes(256 * 1024 * 1024);
             src.set_property_from_str("leaky-type", "downstream");
             Ok(src)
@@ -532,6 +548,20 @@ impl ProgramPipeline {
         self.video.current_level_bytes()
     }
 
+    /// Queued duration in the video appsrc, i.e. how far the encoder is behind what the engine
+    /// has pushed. Bounded by [`INPUT_MAX_TIME`].
+    pub fn video_backlog_time(&self) -> gst::ClockTime {
+        gst::ClockTime::from_nseconds(self.video.property::<u64>("current-level-time"))
+    }
+
+    /// Buffers the input appsrcs dropped because their queue was full (encoder behind real time).
+    pub fn input_drops(&self) -> InputDrops {
+        InputDrops {
+            video_frames: self.video.property::<u64>("dropped"),
+            audio_chunks: self.audio.property::<u64>("dropped"),
+        }
+    }
+
     /// Sends EOS on both inputs and waits until it reaches the sink (or timeout).
     pub fn drain(&self, timeout: Duration) -> bool {
         if self.is_playing() {
@@ -696,4 +726,110 @@ fn sleep_unless(shared: &Shared, d: Duration) -> bool {
         std::thread::sleep(Duration::from_millis(20));
     }
     shared.shutdown.load(Ordering::Acquire)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::format::AUDIO_CHUNK_SAMPLES;
+
+    /// Issue #18: with an encoder slower than real time, the program input stays bounded by
+    /// time (not by bytes, which grow with the frame size), drops are counted, and the
+    /// pipeline keeps running.
+    #[test]
+    fn input_backlog_is_bounded_by_time_and_drops_are_counted() {
+        let fmt: ProgramFormat = "1920x1080@50".parse().unwrap();
+        let cfg = ProgramConfig::new(fmt, Output::Null);
+        let status = StatusHandle::default();
+        let p = ProgramPipeline::new(&cfg, status.clone()).expect("program pipeline");
+
+        // Deliberately slow consumer: every video buffer leaving the appsrc takes 60 ms
+        // (about 16 fps against 50 fps pushed).
+        let vpad = p.video.static_pad("src").unwrap();
+        let probe = vpad
+            .add_probe(gst::PadProbeType::BUFFER, |_, _| {
+                std::thread::sleep(Duration::from_millis(60));
+                gst::PadProbeReturn::Ok
+            })
+            .unwrap();
+
+        p.start();
+        assert!(
+            p.wait_playing(Duration::from_secs(10)),
+            "program not PLAYING"
+        );
+
+        let frame = fmt.frame_duration();
+        let base = p.running_time().unwrap_or_default() + gst::ClockTime::from_mseconds(100);
+        let t0 = Instant::now();
+        let (mut v_n, mut a_n) = (0u64, 0u64);
+        // Pushes frames paced on the wall clock (the engine paces on the pipeline clock); returns
+        // the largest video input backlog seen (time, bytes).
+        let mut push_for = |p: &ProgramPipeline, secs: u64| {
+            let mut max_backlog = gst::ClockTime::ZERO;
+            let mut max_bytes = 0u64;
+            let end = v_n + secs * 50;
+            while v_n < end {
+                let due = t0 + Duration::from_nanos(fmt.video_pts(v_n).nseconds());
+                if let Some(d) = due.checked_duration_since(Instant::now()) {
+                    std::thread::sleep(d);
+                }
+                let mut b = fmt.black_frame();
+                {
+                    let b = b.make_mut();
+                    b.set_pts(base + fmt.video_pts(v_n));
+                    b.set_duration(frame);
+                }
+                p.push_video(b).expect("video push accepted");
+                v_n += 1;
+                while fmt.audio_pts(a_n * AUDIO_CHUNK_SAMPLES) < fmt.video_pts(v_n) {
+                    let mut b = fmt.silence_chunk();
+                    {
+                        let b = b.make_mut();
+                        b.set_pts(base + fmt.audio_pts(a_n * AUDIO_CHUNK_SAMPLES));
+                        b.set_duration(
+                            fmt.audio_pts((a_n + 1) * AUDIO_CHUNK_SAMPLES)
+                                - fmt.audio_pts(a_n * AUDIO_CHUNK_SAMPLES),
+                        );
+                    }
+                    p.push_audio(b).expect("audio push accepted");
+                    a_n += 1;
+                }
+                max_backlog = max_backlog.max(p.video_backlog_time());
+                max_bytes = max_bytes.max(p.video_backlog_bytes());
+            }
+            (max_backlog, max_bytes)
+        };
+
+        let (max_backlog, max_bytes) = push_for(&p, 4);
+        let drops = p.input_drops();
+        eprintln!("slow phase: max backlog {max_backlog}, max bytes {max_bytes}, drops {drops:?}");
+        // Bound plus one frame (appsrc drops before enqueueing); generous margin on top.
+        assert!(
+            max_backlog <= INPUT_MAX_TIME + gst::ClockTime::from_mseconds(200),
+            "backlog {max_backlog} exceeds the time bound"
+        );
+        // 1 s of 1080p I420 is ~150 MiB: the time bound, not the 256 MiB byte cap, applied.
+        assert!(max_bytes < 200 * 1024 * 1024, "backlog {max_bytes} bytes");
+        // 200 frames pushed, at most ~70 consumed and ~50 queued: well over 20 dropped.
+        assert!(drops.video_frames >= 20, "drops not counted: {drops:?}");
+        assert!(p.is_playing(), "program pipeline stopped under overload");
+
+        // Consumer recovers: frames flow again and the pipeline is still up.
+        vpad.remove_probe(probe);
+        let out_before = p.video.property::<u64>("out");
+        let (max_backlog, _) = push_for(&p, 1);
+        let out_after = p.video.property::<u64>("out");
+        eprintln!("recovered: backlog {max_backlog}, out {out_before} -> {out_after}");
+        assert!(
+            out_after > out_before + 25,
+            "frames not flowing after recovery"
+        );
+        assert!(p.is_playing());
+        let s = status.snapshot();
+        assert_eq!(s.output, OutputState::Up);
+        assert_eq!(s.output_restarts, 0);
+        assert!(s.last_error.is_none(), "{:?}", s.last_error);
+        p.shutdown();
+    }
 }

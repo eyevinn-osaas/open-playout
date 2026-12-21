@@ -101,6 +101,13 @@ pub struct PlayoutStatus {
     pub segment_retries: u64,
     /// Segment fetches that moved on to the next URL after a failure.
     pub url_failovers: u64,
+    /// Video frames dropped at the program input because the encoder was behind real time
+    /// (oldest dropped once the input queue holds `program::INPUT_MAX_TIME`).
+    pub input_dropped_video_frames: u64,
+    /// Audio chunks dropped at the program input for the same reason.
+    pub input_dropped_audio_chunks: u64,
+    /// Video queued at the program input (encoder backlog), sampled every engine tick.
+    pub input_backlog: gst::ClockTime,
     pub last_error: Option<String>,
     /// Most recent events, oldest first (at most [`MAX_EVENTS`]).
     pub events: VecDeque<StatusEvent>,
@@ -124,6 +131,9 @@ impl Default for PlayoutStatus {
             segments_failed: 0,
             segment_retries: 0,
             url_failovers: 0,
+            input_dropped_video_frames: 0,
+            input_dropped_audio_chunks: 0,
+            input_backlog: gst::ClockTime::ZERO,
             last_error: None,
             events: VecDeque::new(),
         }
