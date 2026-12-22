@@ -166,10 +166,13 @@ pub fn write_event_log<C: PlayoutControl>(args: &ControlArgs, control: &C) {
     }
 }
 
-/// Placeholder control surface used until the pipeline is up: every call answers `Unavailable`
-/// (HTTP 503 `not_ready`).
+/// Placeholder control surface used until the pipeline is up: every playout call answers
+/// `Unavailable` (HTTP 503 `not_ready`).
 #[allow(dead_code)] // documented placeholder surface; unused in the current binary
 pub struct Detached;
+
+/// Loudness keeps the trait defaults (501 `not_implemented`).
+impl super::LoudnessControl for Detached {}
 
 impl PlayoutControl for Detached {
     async fn edit(

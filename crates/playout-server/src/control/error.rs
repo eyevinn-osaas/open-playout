@@ -4,6 +4,7 @@ use axum::http::{header, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use playout_core::control::ControlError;
 use playout_core::edit::EditRejection;
+use playout_core::loudness::LoudnessError;
 use serde_json::{json, Map, Value};
 
 /// Every stable error `code` the control API can return. The OpenAPI document must list all of them
@@ -30,6 +31,7 @@ pub const ERROR_CODES: &[&str] = &[
     "ice_gather_timeout",
     "unknown_session",
     "unsupported_media_type",
+    "invalid_loudness",
 ];
 
 /// An API error. Renders as problem+json:
@@ -117,6 +119,7 @@ impl ApiError {
             "unknown_item" => "Unknown item",
             "not_implemented" => "Not implemented",
             "not_ready" => "Not ready",
+            "invalid_loudness" => "Invalid loudness settings",
             _ => "Error",
         }
     }
@@ -204,6 +207,40 @@ impl From<ControlError> for ApiError {
     }
 }
 
+impl From<LoudnessError> for ApiError {
+    /// Bad JSON or unknown fields are 400 `invalid_json`; settings that parse but break the
+    /// preset rules or ranges are 422 `invalid_loudness` with `reason` (the `playout-core` code)
+    /// and `field`, plus `min`/`max` for `loudness_out_of_range`.
+    fn from(e: LoudnessError) -> Self {
+        let reason = e.code();
+        let detail = e.to_string();
+        match e {
+            LoudnessError::Json(msg) => ApiError::invalid_json(msg),
+            LoudnessError::FieldNotAllowed { field } | LoudnessError::FieldRequired { field } => {
+                ApiError::new(StatusCode::UNPROCESSABLE_ENTITY, "invalid_loudness", detail)
+                    .with("reason", json!(reason))
+                    .with("field", json!(field))
+            }
+            LoudnessError::OutOfRange {
+                field, min, max, ..
+            } => ApiError::new(StatusCode::UNPROCESSABLE_ENTITY, "invalid_loudness", detail)
+                .with("reason", json!(reason))
+                .with("field", json!(field))
+                .with("min", json!(min))
+                .with("max", json!(max)),
+        }
+    }
+}
+
+impl From<crate::control::LoudnessControlError> for ApiError {
+    fn from(e: crate::control::LoudnessControlError) -> Self {
+        use crate::control::LoudnessControlError as E;
+        match e {
+            E::NotImplemented => ApiError::not_implemented(),
+        }
+    }
+}
+
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
         let body = serde_json::to_vec(&self.body()).unwrap_or_default();
@@ -266,6 +303,38 @@ mod tests {
         assert_eq!(e.body()["feature"], "audio_flows");
         let e: ApiError = ControlError::Unavailable("stopping".into()).into();
         assert_eq!(e.status, StatusCode::SERVICE_UNAVAILABLE);
+    }
+
+    #[test]
+    fn loudness_errors_map() {
+        let e: ApiError = LoudnessError::Json("unknown field `gain`".into()).into();
+        assert_eq!(
+            (e.status, e.code),
+            (StatusCode::BAD_REQUEST, "invalid_json")
+        );
+        let e: ApiError = LoudnessError::FieldNotAllowed {
+            field: "targetLufs",
+        }
+        .into();
+        assert_eq!(
+            (e.status, e.code),
+            (StatusCode::UNPROCESSABLE_ENTITY, "invalid_loudness")
+        );
+        assert_eq!(e.body()["reason"], "loudness_field_not_allowed");
+        assert_eq!(e.body()["field"], "targetLufs");
+        let e: ApiError = LoudnessError::OutOfRange {
+            field: "truePeakDbtp",
+            value: 1.0,
+            min: -9.0,
+            max: 0.0,
+        }
+        .into();
+        assert_eq!(e.body()["reason"], "loudness_out_of_range");
+        assert_eq!(
+            (e.body()["min"].clone(), e.body()["max"].clone()),
+            (json!(-9.0), json!(0.0))
+        );
+        assert!(ERROR_CODES.contains(&e.code));
     }
 
     #[test]

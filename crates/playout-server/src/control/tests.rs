@@ -2,6 +2,7 @@ use super::*;
 use axum::body::Body;
 use axum::http::Request;
 use http_body_util::BodyExt;
+use playout_core::loudness::{LoudnessMeasured, LoudnessPreset};
 use playout_core::scheduler::{Decision, Event, Scheduler, SchedulerConfig};
 use serde_json::Value;
 use std::collections::BTreeSet;
@@ -12,7 +13,18 @@ struct Fake {
     sched: std::sync::Mutex<Scheduler>,
     now: std::sync::atomic::AtomicI64,
     gone: std::sync::Mutex<Vec<String>>,
+    /// Loudness settings; `None` = loudness not wired (trait defaults, 501).
+    loudness: Option<std::sync::Mutex<LoudnessSettings>>,
 }
+
+/// Measurement the fake reports, whether normalization is on or off (gated momentary = null).
+const MEASURED: LoudnessMeasured = LoudnessMeasured {
+    momentary_lufs: None,
+    short_term_lufs: Some(-21.5),
+    integrated_lufs: Some(-22.8),
+    loudness_range_lu: Some(6.2),
+    true_peak_dbtp: Some(-3.1),
+};
 
 const S: i64 = 1_000_000_000;
 
@@ -30,6 +42,10 @@ fn playlist_json(items: &[(&str, i64)]) -> Value {
 
 impl Fake {
     fn new(items: &[(&str, i64)]) -> Arc<Self> {
+        Self::build(items, true)
+    }
+
+    fn build(items: &[(&str, i64)], loudness_wired: bool) -> Arc<Self> {
         let mut pl: Playlist = serde_json::from_value(playlist_json(items)).unwrap();
         pl.revision = 1;
         let cfg = SchedulerConfig {
@@ -43,6 +59,7 @@ impl Fake {
             sched: std::sync::Mutex::new(s),
             now: std::sync::atomic::AtomicI64::new(0),
             gone: Default::default(),
+            loudness: loudness_wired.then(Default::default),
         })
     }
 
@@ -129,6 +146,29 @@ impl Fake {
             }
         }
         Ok(())
+    }
+}
+
+impl LoudnessControl for Fake {
+    fn loudness(&self) -> Result<LoudnessState, LoudnessControlError> {
+        let Some(l) = &self.loudness else {
+            return Err(LoudnessControlError::NotImplemented);
+        };
+        let settings = *l.lock().unwrap();
+        Ok(
+            LoudnessState::new(&settings, MEASURED)
+                .expect("handlers only store validated settings"),
+        )
+    }
+    async fn set_loudness(
+        &self,
+        settings: LoudnessSettings,
+    ) -> Result<LoudnessState, LoudnessControlError> {
+        let Some(l) = &self.loudness else {
+            return Err(LoudnessControlError::NotImplemented);
+        };
+        *l.lock().unwrap() = settings;
+        self.loudness()
     }
 }
 
@@ -721,7 +761,8 @@ fn app_scoped(control: Option<&str>, view: Option<&str>) -> Router {
     router(&cfg, Some(Fake::new(&[("A", 30), ("B", 30), ("C", 30)])))
 }
 
-/// Status of every control route (`/playlist`, `/take`, `/cut`, `/status`, `/events`) with `auth`.
+/// Status of every control route (`/playlist`, `/take`, `/cut`, `/status`, `/events`,
+/// `/api/loudness`) with `auth`.
 async fn control_statuses(app: &Router, auth: Option<&str>) -> Vec<StatusCode> {
     let auth = auth.map(|t| format!("Bearer {t}"));
     let mut out = Vec::new();
@@ -733,6 +774,12 @@ async fn control_statuses(app: &Router, auth: Option<&str>) -> Vec<StatusCode> {
         ("POST", "/cut", vec![]),
         ("GET", "/status", vec![]),
         ("GET", "/events", vec![]),
+        ("GET", "/api/loudness", vec![]),
+        (
+            "PUT",
+            "/api/loudness",
+            body(serde_json::json!({"enabled": true, "preset": "r128"})),
+        ),
     ] {
         let (s, _, _, _) = call_h(app.clone(), m, uri, auth.as_deref(), &[], body).await;
         out.push(s);
@@ -865,4 +912,280 @@ fn view_warning_only_when_the_view_token_is_set() {
     assert!(!cfg.view_protected());
     cfg.whep = Some(crate::whep::test_wiring(Some(VIEW)));
     assert!(cfg.view_protected());
+}
+
+fn assert_measured(v: &Value) {
+    let m = v["measured"]
+        .as_object()
+        .expect("measured is always present");
+    let keys: BTreeSet<&str> = m.keys().map(String::as_str).collect();
+    assert_eq!(
+        keys,
+        BTreeSet::from([
+            "momentaryLufs",
+            "shortTermLufs",
+            "integratedLufs",
+            "loudnessRangeLu",
+            "truePeakDbtp"
+        ])
+    );
+    assert_eq!(m["momentaryLufs"], Value::Null);
+    assert_eq!(m["shortTermLufs"], -21.5);
+    assert_eq!(m["integratedLufs"], -22.8);
+}
+
+#[tokio::test]
+async fn loudness_requires_the_bearer_token() {
+    let put = || body(serde_json::json!({"enabled": true, "preset": "r128"}));
+    for (m, b) in [("GET", vec![]), ("PUT", put())] {
+        let (s, v, ct) = call(app(Some(CONTROL)), m, "/api/loudness", None, b).await;
+        assert_eq!(s, StatusCode::UNAUTHORIZED, "{m}");
+        assert_eq!(v["code"], "unauthorized");
+        assert_eq!(ct.as_deref(), Some("application/problem+json"));
+    }
+    let auth = format!("Bearer {CONTROL}");
+    let (s, _, _) = call(
+        app(Some(CONTROL)),
+        "GET",
+        "/api/loudness",
+        Some(&auth),
+        vec![],
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK);
+    let (s, _, _) = call(
+        app(Some(CONTROL)),
+        "PUT",
+        "/api/loudness",
+        Some(&auth),
+        put(),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn loudness_get_reports_off_r128_with_measured() {
+    let (s, v, ct) = call(app(None), "GET", "/api/loudness", None, vec![]).await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(ct.as_deref(), Some("application/json"));
+    assert_eq!(v["enabled"], false);
+    assert_eq!(v["preset"], "r128");
+    assert_eq!(v["targetLufs"], -23.0);
+    assert_eq!(v["truePeakDbtp"], -1.0);
+    assert_measured(&v);
+}
+
+#[tokio::test]
+async fn loudness_off_on_round_trip() {
+    let ctl = Fake::new(&[("A", 30)]);
+    let put = |v: Value| {
+        let app = app_with(None, ctl.clone());
+        async move { call(app, "PUT", "/api/loudness", None, body(v)).await }
+    };
+    let get = || {
+        let app = app_with(None, ctl.clone());
+        async move { call(app, "GET", "/api/loudness", None, vec![]).await }
+    };
+
+    // on, custom target
+    let (s, v, _) = put(serde_json::json!({
+        "enabled": true, "preset": "custom", "targetLufs": -16, "truePeakDbtp": -1.5
+    }))
+    .await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(
+        (v["enabled"].clone(), v["preset"].clone()),
+        (Value::Bool(true), Value::from("custom"))
+    );
+    assert_eq!(
+        (v["targetLufs"].as_f64(), v["truePeakDbtp"].as_f64()),
+        (Some(-16.0), Some(-1.5))
+    );
+    assert_measured(&v);
+    let (_, g, _) = get().await;
+    assert_eq!(g, v);
+
+    // off again with a85: the preset target is resolved, measured still present
+    let (s, v, _) = put(serde_json::json!({"enabled": false, "preset": "a85"})).await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(v["enabled"], false);
+    assert_eq!(
+        (v["targetLufs"].as_f64(), v["truePeakDbtp"].as_f64()),
+        (Some(-24.0), Some(-2.0))
+    );
+    assert_measured(&v);
+    let (_, g, _) = get().await;
+    assert_eq!(g, v);
+    assert_eq!(*ctl.loudness.as_ref().unwrap().lock().unwrap(), {
+        LoudnessSettings {
+            enabled: false,
+            preset: LoudnessPreset::A85,
+            ..Default::default()
+        }
+    });
+}
+
+#[tokio::test]
+async fn loudness_put_rejects_bad_json_and_unknown_fields_with_400() {
+    for b in [
+        b"{not json".to_vec(),
+        vec![],
+        body(serde_json::json!({"enabled": true, "preset": "r128", "gain": 3})),
+        body(serde_json::json!({"enabled": true, "preset": "loud"})),
+        body(serde_json::json!({"preset": "r128"})),
+        body(serde_json::json!({"enabled": "yes", "preset": "r128"})),
+    ] {
+        let ctl = Fake::new(&[("A", 30)]);
+        let (s, v, ct) = call(app_with(None, ctl.clone()), "PUT", "/api/loudness", None, b).await;
+        assert_eq!(s, StatusCode::BAD_REQUEST);
+        assert_eq!(v["code"], "invalid_json");
+        assert_eq!(ct.as_deref(), Some("application/problem+json"));
+        // nothing applied
+        assert_eq!(
+            *ctl.loudness.as_ref().unwrap().lock().unwrap(),
+            LoudnessSettings::default()
+        );
+    }
+}
+
+#[tokio::test]
+async fn loudness_put_rejects_rule_and_range_violations_with_422() {
+    for (b, reason, field) in [
+        (
+            serde_json::json!({"enabled": true, "preset": "r128", "targetLufs": -23}),
+            "loudness_field_not_allowed",
+            "targetLufs",
+        ),
+        (
+            serde_json::json!({"enabled": true, "preset": "a85", "truePeakDbtp": -2}),
+            "loudness_field_not_allowed",
+            "truePeakDbtp",
+        ),
+        (
+            serde_json::json!({"enabled": true, "preset": "custom", "targetLufs": -20}),
+            "loudness_field_required",
+            "truePeakDbtp",
+        ),
+        (
+            serde_json::json!({"enabled": true, "preset": "custom", "targetLufs": -41, "truePeakDbtp": -1}),
+            "loudness_out_of_range",
+            "targetLufs",
+        ),
+        (
+            serde_json::json!({"enabled": false, "preset": "custom", "targetLufs": -20, "truePeakDbtp": 0.5}),
+            "loudness_out_of_range",
+            "truePeakDbtp",
+        ),
+    ] {
+        let ctl = Fake::new(&[("A", 30)]);
+        let (s, v, ct) = call(
+            app_with(None, ctl.clone()),
+            "PUT",
+            "/api/loudness",
+            None,
+            body(b),
+        )
+        .await;
+        assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY, "{reason} {field}");
+        assert_eq!(ct.as_deref(), Some("application/problem+json"));
+        assert_eq!(v["code"], "invalid_loudness");
+        assert_eq!(v["reason"], reason);
+        assert_eq!(v["field"], field);
+        if reason == "loudness_out_of_range" {
+            assert!(v["min"].is_number() && v["max"].is_number());
+        }
+        assert_eq!(
+            *ctl.loudness.as_ref().unwrap().lock().unwrap(),
+            LoudnessSettings::default()
+        );
+    }
+}
+
+#[tokio::test]
+async fn loudness_is_501_until_wired_and_503_before_the_pipeline() {
+    let unwired = || app_with(None, Fake::build(&[("A", 30)], false));
+    let (s, v, _) = call(unwired(), "GET", "/api/loudness", None, vec![]).await;
+    assert_eq!(
+        (s, v["code"].as_str()),
+        (StatusCode::NOT_IMPLEMENTED, Some("not_implemented"))
+    );
+    let b = body(serde_json::json!({"enabled": true, "preset": "r128"}));
+    let (s, v, _) = call(unwired(), "PUT", "/api/loudness", None, b).await;
+    assert_eq!(
+        (s, v["code"].as_str()),
+        (StatusCode::NOT_IMPLEMENTED, Some("not_implemented"))
+    );
+    // validation still runs first, so a bad body is 422 even while unwired
+    let b = body(serde_json::json!({"enabled": true, "preset": "r128", "targetLufs": -20}));
+    let (s, _, _) = call(unwired(), "PUT", "/api/loudness", None, b).await;
+    assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY);
+
+    let cfg = ControlConfig::default();
+    let (s, v, _) = call(
+        router::<Fake>(&cfg, None),
+        "GET",
+        "/api/loudness",
+        None,
+        vec![],
+    )
+    .await;
+    assert_eq!(
+        (s, v["code"].as_str()),
+        (StatusCode::SERVICE_UNAVAILABLE, Some("not_ready"))
+    );
+}
+
+#[tokio::test]
+async fn loudness_trait_defaults_are_not_implemented() {
+    struct Bare;
+    impl LoudnessControl for Bare {}
+    assert_eq!(Bare.loudness(), Err(LoudnessControlError::NotImplemented));
+    assert_eq!(
+        Bare.set_loudness(LoudnessSettings::default()).await,
+        Err(LoudnessControlError::NotImplemented)
+    );
+}
+
+#[test]
+fn openapi_loudness_schemas_match_the_core_types() {
+    let doc: Value = serde_json::from_str(OPENAPI_JSON).unwrap();
+    let schemas = &doc["components"]["schemas"];
+    let props = |name: &str| -> BTreeSet<String> {
+        schemas[name]["properties"]
+            .as_object()
+            .unwrap_or_else(|| panic!("{name} has properties"))
+            .keys()
+            .cloned()
+            .collect()
+    };
+    let keys = |v: Value| -> BTreeSet<String> { v.as_object().unwrap().keys().cloned().collect() };
+
+    let state = LoudnessState::new(&LoudnessSettings::default(), MEASURED).unwrap();
+    let state = serde_json::to_value(state).unwrap();
+    assert_eq!(props("LoudnessState"), keys(state.clone()));
+    assert_eq!(props("LoudnessMeasured"), keys(state["measured"].clone()));
+    let full = LoudnessSettings {
+        enabled: true,
+        preset: LoudnessPreset::Custom,
+        target_lufs: Some(-20.0),
+        true_peak_dbtp: Some(-1.0),
+    };
+    assert_eq!(
+        props("LoudnessSettings"),
+        keys(serde_json::to_value(full).unwrap())
+    );
+    assert_eq!(schemas["LoudnessSettings"]["additionalProperties"], false);
+    let presets: Vec<Value> = [
+        LoudnessPreset::R128,
+        LoudnessPreset::A85,
+        LoudnessPreset::Custom,
+    ]
+    .iter()
+    .map(|p| serde_json::to_value(p).unwrap())
+    .collect();
+    assert_eq!(
+        schemas["LoudnessPreset"]["enum"].as_array().unwrap(),
+        &presets
+    );
 }

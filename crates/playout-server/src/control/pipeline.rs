@@ -1,11 +1,14 @@
 //! Binds the HTTP control surface to the pipeline's `PlayoutController` (contract C3).
 
-use super::PlayoutControl;
+use super::{LoudnessControl, PlayoutControl};
 use playout_core::control::{ControlError, ControlView, EditApplied, StatusEvent};
 use playout_core::edit::EditRequest;
 use playout_core::Playlist;
 use playout_pipeline::PlayoutController;
 use std::sync::Arc;
+
+/// Not wired yet: the defaults answer 501 `not_implemented` until the pipeline step (ADR 0002 §10).
+impl LoudnessControl for PlayoutController {}
 
 impl PlayoutControl for PlayoutController {
     async fn edit(&self, req: EditRequest) -> Result<EditApplied, ControlError> {

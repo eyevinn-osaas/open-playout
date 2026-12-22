@@ -30,6 +30,7 @@ use axum::routing::get;
 use axum::Router;
 use playout_core::control::{ControlError, ControlView, EditApplied, StatusEvent};
 use playout_core::edit::EditRequest;
+use playout_core::loudness::{LoudnessSettings, LoudnessState};
 use playout_core::Playlist;
 use std::future::Future;
 use std::sync::Arc;
@@ -51,18 +52,47 @@ pub const ROUTES: &[(&str, &str)] = &[
     ("POST", "/cut"),
     ("GET", "/status"),
     ("GET", "/events"),
+    ("GET", "/api/loudness"),
+    ("PUT", "/api/loudness"),
     ("GET", "/openapi.json"),
     ("GET", "/health"),
     ("GET", "/ready"),
     ("GET", "/version"),
 ];
 
+/// Why a [`LoudnessControl`] call failed. Settings are validated in `playout-core` before
+/// [`LoudnessControl::set_loudness`] is called, so there is no validation variant here.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LoudnessControlError {
+    /// Loudness is not wired into the pipeline yet (501 `not_implemented`).
+    NotImplemented,
+}
+
+/// Loudness surface behind `GET`/`PUT /api/loudness` (ADR 0002 §8, §9).
+///
+/// The defaults answer [`LoudnessControlError::NotImplemented`], so the routes return 501 until
+/// the pipeline wiring step overrides both methods.
+pub trait LoudnessControl: Send + Sync + 'static {
+    /// Effective settings plus the latest measurement (`measured` is present also when off).
+    fn loudness(&self) -> Result<LoudnessState, LoudnessControlError> {
+        Err(LoudnessControlError::NotImplemented)
+    }
+    /// Apply already validated settings live and return the new state.
+    fn set_loudness(
+        &self,
+        settings: LoudnessSettings,
+    ) -> impl Future<Output = Result<LoudnessState, LoudnessControlError>> + Send {
+        let _ = settings;
+        std::future::ready(Err(LoudnessControlError::NotImplemented))
+    }
+}
+
 /// Control surface the handlers call. Implemented by `playout-pipeline::PlayoutController` (contract C3).
 ///
 /// Mutating calls return only after the scheduler has applied or rejected the request (single
 /// scheduler thread, no shared mutable state); pre-flight (flow exists, covers range, format
 /// matches; max 8 in parallel, 5 s each) happens inside `edit`.
-pub trait PlayoutControl: Send + Sync + 'static {
+pub trait PlayoutControl: LoudnessControl {
     /// Apply an edit (`PUT`/`PATCH`). `req.if_match` is filled from the `If-Match` header.
     fn edit(
         &self,
@@ -172,6 +202,10 @@ pub fn router<C: PlayoutControl>(cfg: &ControlConfig, control: Option<Arc<C>>) -
         .route("/cut", post(handlers::post_cut::<C>))
         .route("/status", get(handlers::get_status::<C>))
         .route("/events", get(handlers::get_events::<C>))
+        .route(
+            "/api/loudness",
+            get(handlers::get_loudness::<C>).put(handlers::put_loudness::<C>),
+        )
         .layer(from_fn_with_state(cfg.token.clone(), auth::require_token));
 
     let platform = Router::new()

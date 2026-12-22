@@ -3,7 +3,7 @@
   "info": {
     "title": "Open Playout control API",
     "version": "0.1.0",
-    "description": "Live playlist control. Errors are application/problem+json with a stable `code`. If CONTROL_API_TOKEN is set every control route (scope `control`: /playlist, /take, /cut, /status, /events) needs `Authorization: Bearer <token>`; the monitor routes (scope `view`: /monitor/status, /monitor/stats, /whep) also accept the view-only MONITOR_VIEW_TOKEN, which grants the SRT view address (and any passphrase) but never the control routes; /health, /ready, /version and /openapi.json are open. Bodies are limited to 1 MiB. Hand-maintained; a test asserts that every route and error code is documented."
+    "description": "Live playlist control. Errors are application/problem+json with a stable `code`. If CONTROL_API_TOKEN is set every control route (scope `control`: /playlist, /take, /cut, /status, /events, /api/loudness) needs `Authorization: Bearer <token>`; the monitor routes (scope `view`: /monitor/status, /monitor/stats, /whep) also accept the view-only MONITOR_VIEW_TOKEN, which grants the SRT view address (and any passphrase) but never the control routes; /health, /ready, /version and /openapi.json are open. Bodies are limited to 1 MiB. Hand-maintained; a test asserts that every route and error code is documented."
   },
   "security": [
     {
@@ -1079,6 +1079,142 @@
           }
         }
       }
+    },
+    "/api/loudness": {
+      "get": {
+        "summary": "Loudness settings and the latest measurement (ADR 0002 §9)",
+        "operationId": "getLoudness",
+        "description": "Effective settings (the preset target resolved to targetLufs/truePeakDbtp) plus `measured`, which is present also when normalization is off. The setting is not kept across a server restart (default: off, r128).",
+        "responses": {
+          "401": {
+            "description": "unauthorized: missing/invalid bearer token (only when CONTROL_API_TOKEN is set)",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "501": {
+            "description": "not_implemented: loudness is not wired into the pipeline yet",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "not_ready: pipeline not running",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "Current loudness state.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LoudnessState"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "summary": "Switch, retarget or change the loudness preset live (ADR 0002 §9)",
+        "operationId": "putLoudness",
+        "description": "Validated in playout-core and applied live without a restart; returns the new state. `targetLufs` and `truePeakDbtp` are only allowed (and then both required) with preset `custom`. Unknown fields are rejected.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LoudnessSettings"
+              }
+            }
+          }
+        },
+        "responses": {
+          "401": {
+            "description": "unauthorized: missing/invalid bearer token (only when CONTROL_API_TOKEN is set)",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "501": {
+            "description": "not_implemented: loudness is not wired into the pipeline yet",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "not_ready: pipeline not running",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "invalid_json: malformed body, wrong types, unknown preset or unknown field",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "payload_too_large: body over 1 MiB",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "invalid_loudness {reason, field, min?, max?}: targetLufs/truePeakDbtp with a standard preset, missing with custom, or out of range",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "Applied; the new loudness state.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LoudnessState"
+                }
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {
@@ -1130,7 +1266,8 @@
               "monitor_disabled",
               "ice_gather_timeout",
               "unknown_session",
-              "unsupported_media_type"
+              "unsupported_media_type",
+              "invalid_loudness"
             ]
           },
           "detail": {
@@ -1164,6 +1301,33 @@
           "feature": {
             "type": "string",
             "description": "unsupported, e.g. audio_flows"
+          },
+          "reason": {
+            "type": "string",
+            "enum": [
+              "loudness_field_not_allowed",
+              "loudness_field_required",
+              "loudness_out_of_range"
+            ],
+            "description": "invalid_loudness"
+          },
+          "field": {
+            "type": "string",
+            "enum": [
+              "targetLufs",
+              "truePeakDbtp"
+            ],
+            "description": "invalid_loudness"
+          },
+          "min": {
+            "type": "number",
+            "format": "double",
+            "description": "invalid_loudness (loudness_out_of_range): inclusive lower bound"
+          },
+          "max": {
+            "type": "number",
+            "format": "double",
+            "description": "invalid_loudness (loudness_out_of_range): inclusive upper bound"
           }
         }
       },
@@ -1571,6 +1735,123 @@
           "end_ns": {
             "type": "integer",
             "format": "int64"
+          }
+        }
+      },
+      "LoudnessPreset": {
+        "type": "string",
+        "enum": [
+          "r128",
+          "a85",
+          "custom"
+        ],
+        "description": "r128: EBU R128, -23 LUFS, true peak at most -1 dBTP. a85: ATSC A/85, -24 LKFS, at most -2 dBTP. custom: targetLufs -40..-10 LUFS, truePeakDbtp -9..0 dBTP."
+      },
+      "LoudnessSettings": {
+        "type": "object",
+        "required": [
+          "enabled",
+          "preset"
+        ],
+        "additionalProperties": false,
+        "description": "Body of PUT /api/loudness. Unknown fields are rejected (400 invalid_json).",
+        "properties": {
+          "enabled": {
+            "type": "boolean",
+            "description": "Apply normalization. Measurement runs regardless."
+          },
+          "preset": {
+            "$ref": "#/components/schemas/LoudnessPreset"
+          },
+          "targetLufs": {
+            "type": "number",
+            "format": "double",
+            "description": "Integrated loudness target, LUFS. Only with preset custom, and then required. Inclusive range.",
+            "minimum": -40,
+            "maximum": -10
+          },
+          "truePeakDbtp": {
+            "type": "number",
+            "format": "double",
+            "description": "True-peak ceiling, dBTP. Only with preset custom, and then required. Inclusive range.",
+            "minimum": -9,
+            "maximum": 0
+          }
+        }
+      },
+      "LoudnessMeasured": {
+        "type": "object",
+        "required": [
+          "momentaryLufs",
+          "shortTermLufs",
+          "integratedLufs",
+          "loudnessRangeLu",
+          "truePeakDbtp"
+        ],
+        "description": "Latest measurement, taken whether or not normalization is on. A value is null when not measured yet or gated as silence. New fields may be added; clients must ignore unknown fields.",
+        "properties": {
+          "momentaryLufs": {
+            "type": "number",
+            "format": "double",
+            "nullable": true,
+            "description": "Momentary loudness (400 ms), LUFS."
+          },
+          "shortTermLufs": {
+            "type": "number",
+            "format": "double",
+            "nullable": true,
+            "description": "Short-term loudness (3 s), LUFS."
+          },
+          "integratedLufs": {
+            "type": "number",
+            "format": "double",
+            "nullable": true,
+            "description": "Integrated loudness, LUFS."
+          },
+          "loudnessRangeLu": {
+            "type": "number",
+            "format": "double",
+            "nullable": true,
+            "description": "Loudness range, LU."
+          },
+          "truePeakDbtp": {
+            "type": "number",
+            "format": "double",
+            "nullable": true,
+            "description": "True peak, dBTP."
+          }
+        }
+      },
+      "LoudnessState": {
+        "type": "object",
+        "required": [
+          "enabled",
+          "preset",
+          "targetLufs",
+          "truePeakDbtp",
+          "measured"
+        ],
+        "description": "Body of GET /api/loudness and of the PUT response. New fields may be added; clients must ignore unknown fields.",
+        "properties": {
+          "enabled": {
+            "type": "boolean",
+            "description": "Normalization applied."
+          },
+          "preset": {
+            "$ref": "#/components/schemas/LoudnessPreset"
+          },
+          "targetLufs": {
+            "type": "number",
+            "format": "double",
+            "description": "Effective integrated loudness target, LUFS (resolved from the preset)."
+          },
+          "truePeakDbtp": {
+            "type": "number",
+            "format": "double",
+            "description": "Effective true-peak ceiling, dBTP (resolved from the preset)."
+          },
+          "measured": {
+            "$ref": "#/components/schemas/LoudnessMeasured"
           }
         }
       }

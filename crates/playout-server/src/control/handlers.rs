@@ -13,6 +13,7 @@ use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use playout_core::control::EditApplied;
 use playout_core::edit::{EditOp, EditRequest};
+use playout_core::loudness::LoudnessSettings;
 use playout_core::Playlist;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -163,4 +164,23 @@ pub async fn get_events<C: PlayoutControl>(
             .map_err(|_| ApiError::invalid_json("since must be a non-negative integer"))?,
     };
     Ok(axum::Json(control(&st)?.events_since(since)).into_response())
+}
+
+/// `GET /api/loudness` (ADR 0002 §9): effective settings plus the latest measurement.
+pub async fn get_loudness<C: PlayoutControl>(State(st): St<C>) -> Result<Response, ApiError> {
+    let state = control(&st)?.loudness()?;
+    Ok(axum::Json(state).into_response())
+}
+
+/// `PUT /api/loudness` (ADR 0002 §9): parse and validate in `playout-core` (unknown fields and
+/// bad JSON are 400 `invalid_json`, rule or range violations 422 `invalid_loudness`), then apply.
+pub async fn put_loudness<C: PlayoutControl>(
+    State(st): St<C>,
+    body: Bytes,
+) -> Result<Response, ApiError> {
+    let ctl = control(&st)?;
+    let settings: LoudnessSettings = serde_json::from_slice(&body).map_err(json_error)?;
+    settings.validate()?;
+    let state = ctl.set_loudness(settings).await?;
+    Ok(axum::Json(state).into_response())
 }
