@@ -162,6 +162,10 @@ impl EngineClock {
             self.program.running_time()?.nseconds() as i64 + self.offset_ns.load(Ordering::Acquire),
         )
     }
+    /// Loudness control of the program this clock runs on.
+    pub fn loudness(&self) -> crate::LoudnessHandle {
+        self.program.loudness()
+    }
     /// Timeline time minus program (PTS) time: `pts = timeline - offset`.
     pub fn offset_ns(&self) -> i64 {
         self.offset_ns.load(Ordering::Acquire)
@@ -1223,6 +1227,7 @@ impl Engine {
         let duration = dec.duration();
         let uri = meta.label.clone();
         let (item_id, playlist_index) = (meta.item_id.clone(), meta.index);
+        self.program.loudness().mark_item_boundary();
         self.status.push_event(
             EventKind::ClipStarted,
             item_id.clone(),

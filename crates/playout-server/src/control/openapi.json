@@ -1097,7 +1097,7 @@
             }
           },
           "501": {
-            "description": "not_implemented: loudness is not wired into the pipeline yet",
+            "description": "not_implemented: only when the control surface has no loudness-capable pipeline",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -1154,7 +1154,7 @@
             }
           },
           "501": {
-            "description": "not_implemented: loudness is not wired into the pipeline yet",
+            "description": "not_implemented: only when the control surface has no loudness-capable pipeline",
             "content": {
               "application/problem+json": {
                 "schema": {

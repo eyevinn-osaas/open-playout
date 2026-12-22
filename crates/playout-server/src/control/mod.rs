@@ -30,7 +30,7 @@ use axum::routing::get;
 use axum::Router;
 use playout_core::control::{ControlError, ControlView, EditApplied, StatusEvent};
 use playout_core::edit::EditRequest;
-use playout_core::loudness::{LoudnessSettings, LoudnessState};
+use playout_core::loudness::{LoudnessError, LoudnessSettings, LoudnessState};
 use playout_core::Playlist;
 use std::future::Future;
 use std::sync::Arc;
@@ -60,18 +60,21 @@ pub const ROUTES: &[(&str, &str)] = &[
     ("GET", "/version"),
 ];
 
-/// Why a [`LoudnessControl`] call failed. Settings are validated in `playout-core` before
-/// [`LoudnessControl::set_loudness`] is called, so there is no validation variant here.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// Why a [`LoudnessControl`] call failed. The handler validates settings in `playout-core`
+/// before [`LoudnessControl::set_loudness`] is called; the pipeline validates again when it
+/// applies them and reports a rejection as [`Invalid`](Self::Invalid).
+#[derive(Debug, Clone, PartialEq)]
 pub enum LoudnessControlError {
-    /// Loudness is not wired into the pipeline yet (501 `not_implemented`).
+    /// The control surface has no loudness-capable pipeline (501 `not_implemented`).
     NotImplemented,
+    /// The pipeline rejected the settings (400 `invalid_json` / 422 `invalid_loudness`).
+    Invalid(LoudnessError),
 }
 
 /// Loudness surface behind `GET`/`PUT /api/loudness` (ADR 0002 §8, §9).
 ///
-/// The defaults answer [`LoudnessControlError::NotImplemented`], so the routes return 501 until
-/// the pipeline wiring step overrides both methods.
+/// The defaults answer [`LoudnessControlError::NotImplemented`] (501), for control surfaces
+/// without a loudness-capable pipeline. `PlayoutController` overrides both methods.
 pub trait LoudnessControl: Send + Sync + 'static {
     /// Effective settings plus the latest measurement (`measured` is present also when off).
     fn loudness(&self) -> Result<LoudnessState, LoudnessControlError> {

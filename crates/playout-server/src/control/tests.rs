@@ -13,7 +13,7 @@ struct Fake {
     sched: std::sync::Mutex<Scheduler>,
     now: std::sync::atomic::AtomicI64,
     gone: std::sync::Mutex<Vec<String>>,
-    /// Loudness settings; `None` = loudness not wired (trait defaults, 501).
+    /// Loudness settings; `None` = no loudness-capable pipeline (trait defaults, 501).
     loudness: Option<std::sync::Mutex<LoudnessSettings>>,
 }
 
@@ -1103,7 +1103,7 @@ async fn loudness_put_rejects_rule_and_range_violations_with_422() {
 }
 
 #[tokio::test]
-async fn loudness_is_501_until_wired_and_503_before_the_pipeline() {
+async fn loudness_is_501_without_capable_pipeline_and_503_before_the_pipeline() {
     let unwired = || app_with(None, Fake::build(&[("A", 30)], false));
     let (s, v, _) = call(unwired(), "GET", "/api/loudness", None, vec![]).await;
     assert_eq!(
@@ -1116,7 +1116,7 @@ async fn loudness_is_501_until_wired_and_503_before_the_pipeline() {
         (s, v["code"].as_str()),
         (StatusCode::NOT_IMPLEMENTED, Some("not_implemented"))
     );
-    // validation still runs first, so a bad body is 422 even while unwired
+    // validation still runs first, so a bad body is 422 even without a loudness pipeline
     let b = body(serde_json::json!({"enabled": true, "preset": "r128", "targetLufs": -20}));
     let (s, _, _) = call(unwired(), "PUT", "/api/loudness", None, b).await;
     assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY);
@@ -1133,6 +1133,28 @@ async fn loudness_is_501_until_wired_and_503_before_the_pipeline() {
     assert_eq!(
         (s, v["code"].as_str()),
         (StatusCode::SERVICE_UNAVAILABLE, Some("not_ready"))
+    );
+}
+
+#[test]
+fn loudness_control_invalid_maps_to_422_invalid_loudness() {
+    let e: ApiError = LoudnessControlError::Invalid(LoudnessError::OutOfRange {
+        field: "targetLufs",
+        value: -2.0,
+        min: -70.0,
+        max: -5.0,
+    })
+    .into();
+    assert_eq!(
+        (e.status, e.code),
+        (StatusCode::UNPROCESSABLE_ENTITY, "invalid_loudness")
+    );
+    assert_eq!(e.body()["reason"], "loudness_out_of_range");
+    assert_eq!(e.body()["field"], "targetLufs");
+    let e: ApiError = LoudnessControlError::NotImplemented.into();
+    assert_eq!(
+        (e.status, e.code),
+        (StatusCode::NOT_IMPLEMENTED, "not_implemented")
     );
 }
 

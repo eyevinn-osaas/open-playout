@@ -16,6 +16,8 @@ pub mod driver;
 pub mod engine;
 pub mod format;
 pub mod http;
+pub mod limiter;
+pub mod loudness;
 pub mod monitor;
 pub mod playlist;
 pub mod program;
@@ -34,6 +36,8 @@ pub use engine::{
 };
 pub use format::ProgramFormat;
 pub use http::{redact_text, redact_url, HttpConfig, UrlRefresh};
+pub use limiter::TruePeakLimiter;
+pub use loudness::LoudnessHandle;
 pub use monitor::{MonitorConfig, MonitorHandle};
 pub use playlist::{ClipResolver, ResolveError};
 pub use program::{Output, ProgramConfig, ProgramPipeline, Scte35Out};
@@ -48,5 +52,14 @@ pub use status::{
 
 pub fn init() -> anyhow::Result<()> {
     gstreamer::init()?;
+    register_plugins()?;
     Ok(())
+}
+
+/// Registers the statically linked plugins (`ebur128level`, ADR 0002 §2). Idempotent.
+pub fn register_plugins() -> anyhow::Result<()> {
+    static ONCE: std::sync::OnceLock<Result<(), String>> = std::sync::OnceLock::new();
+    ONCE.get_or_init(|| gstrsaudiofx::plugin_register_static().map_err(|e| e.to_string()))
+        .clone()
+        .map_err(|e| anyhow::anyhow!("registering gst-plugin-audiofx: {e}"))
 }

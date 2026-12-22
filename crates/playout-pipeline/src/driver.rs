@@ -334,6 +334,24 @@ impl PlayoutController {
     }
 
     /// Current playlist snapshot (including its revision).
+    /// Live loudness control of the program (ADR 0002); see [`crate::LoudnessHandle`].
+    pub fn loudness_handle(&self) -> crate::LoudnessHandle {
+        self.clock.loudness()
+    }
+
+    /// Effective loudness settings plus the latest measurement (`measured` also when off).
+    pub fn loudness(&self) -> playout_core::loudness::LoudnessState {
+        self.clock.loudness().state()
+    }
+
+    /// Validates and applies loudness settings live; returns the new state.
+    pub fn set_loudness(
+        &self,
+        settings: playout_core::loudness::LoudnessSettings,
+    ) -> Result<playout_core::loudness::LoudnessState, playout_core::loudness::LoudnessError> {
+        self.clock.loudness().apply(settings)
+    }
+
     pub fn playlist(&self) -> Arc<Playlist> {
         self.shared.lock().unwrap().playlist.clone()
     }

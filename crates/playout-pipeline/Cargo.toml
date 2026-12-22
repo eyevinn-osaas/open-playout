@@ -22,6 +22,8 @@ anyhow.workspace = true
 tracing.workspace = true
 # FFI to libgstmpegts: gstreamer-mpegts 0.23 has no safe API for SCTE section events (SPIKE-M3.md).
 gstreamer-mpegts-sys = { version = "0.23", features = ["v1_20"] }
+# ebur128level (ADR 0002 §2); MPL-2.0, gst-plugins-rs. Static so no plugin install is needed.
+gst-plugin-audiofx = { version = "0.13", default-features = false, features = ["static"] }
 
 [dev-dependencies]
 tempfile = "3"

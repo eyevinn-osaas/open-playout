@@ -1,14 +1,27 @@
 //! Binds the HTTP control surface to the pipeline's `PlayoutController` (contract C3).
 
-use super::{LoudnessControl, PlayoutControl};
+use super::{LoudnessControl, LoudnessControlError, PlayoutControl};
 use playout_core::control::{ControlError, ControlView, EditApplied, StatusEvent};
 use playout_core::edit::EditRequest;
+use playout_core::loudness::{LoudnessSettings, LoudnessState};
 use playout_core::Playlist;
 use playout_pipeline::PlayoutController;
 use std::sync::Arc;
 
-/// Not wired yet: the defaults answer 501 `not_implemented` until the pipeline step (ADR 0002 §10).
-impl LoudnessControl for PlayoutController {}
+/// Loudness normalization in the program pipeline (ADR 0002 §8-§10). Settings are applied live;
+/// a rejection by the pipeline maps to 400/422 via [`LoudnessControlError::Invalid`].
+impl LoudnessControl for PlayoutController {
+    fn loudness(&self) -> Result<LoudnessState, LoudnessControlError> {
+        Ok(PlayoutController::loudness(self))
+    }
+
+    async fn set_loudness(
+        &self,
+        settings: LoudnessSettings,
+    ) -> Result<LoudnessState, LoudnessControlError> {
+        PlayoutController::set_loudness(self, settings).map_err(LoudnessControlError::Invalid)
+    }
+}
 
 impl PlayoutControl for PlayoutController {
     async fn edit(&self, req: EditRequest) -> Result<EditApplied, ControlError> {

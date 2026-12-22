@@ -17,6 +17,7 @@
 //! monitor branch tees off after the muxer.
 
 use crate::format::ProgramFormat;
+use crate::loudness::LoudnessHandle;
 use crate::monitor::{MonitorConfig, MonitorHandle, MonitorTap};
 use crate::srt::SrtConfig;
 use crate::status::{OutputState, StatusHandle};
@@ -155,6 +156,7 @@ pub struct ProgramPipeline {
     format: ProgramFormat,
     monitor_tap: MonitorTap,
     monitor: MonitorHandle,
+    loudness: LoudnessHandle,
     shared: Arc<Shared>,
     status: StatusHandle,
     supervisor: Mutex<Option<std::thread::JoinHandle<()>>>,
@@ -186,6 +188,7 @@ fn make(factory: &str, name: &str) -> Result<gst::Element> {
 impl ProgramPipeline {
     pub fn new(cfg: &ProgramConfig, status: StatusHandle) -> Result<Self> {
         gst::init()?;
+        crate::register_plugins()?;
         let f = cfg.format;
         let pipeline = gst::Pipeline::with_name("program");
 
@@ -240,6 +243,13 @@ impl ProgramPipeline {
                 .build(),
         );
 
+        // Loudness (ADR 0002): meter always on, gain at 1.0 and limiter off by default. Only
+        // properties change at runtime; these links are never touched again.
+        let aloud = make("ebur128level", crate::loudness::METER_NAME)?;
+        aloud.set_property("post-messages", true);
+        aloud.set_property("interval", gst::ClockTime::SECOND.nseconds());
+        let avol = make("volume", crate::loudness::VOLUME_NAME)?;
+        let loudness = LoudnessHandle::new(avol.clone(), status.clone(), f.channels, f.sample_rate);
         let aconv = make("audioconvert", "aconv")?;
         let aenc = make("avenc_aac", "aenc")?;
         aenc.set_property("bitrate", (cfg.audio_bitrate_kbps * 1000) as i32);
@@ -317,6 +327,8 @@ impl ProgramPipeline {
             &venc,
             &vparse,
             &vcaps,
+            &aloud,
+            &avol,
             &aconv,
             &aenc,
             &aparse,
@@ -327,8 +339,17 @@ impl ProgramPipeline {
         ])?;
         gst::Element::link_many([video.upcast_ref(), &venc, &vparse, &vcaps, &mux])
             .context("linking video branch")?;
-        gst::Element::link_many([audio.upcast_ref(), &aconv, &aenc, &aparse, &acaps, &mux])
-            .context("linking audio branch")?;
+        gst::Element::link_many([
+            audio.upcast_ref(),
+            &aloud,
+            &avol,
+            &aconv,
+            &aenc,
+            &aparse,
+            &acaps,
+            &mux,
+        ])
+        .context("linking audio branch")?;
         gst::Element::link_many([&mux, &outq, &sink]).context("linking mux to sink")?;
 
         // Exact CBR: x264's rate control does not count every byte of the byte stream (it is a few
@@ -396,6 +417,21 @@ impl ProgramPipeline {
         }
         let vmux_pad = vcaps.static_pad("src").and_then(|p| p.peer());
         let (monitor_tap, monitor) = crate::monitor::create(&cfg.monitor, &f);
+
+        // Limiter and monitor audio tap after the normalizer (ADR 0002 §3, §6): the monitor
+        // hears what goes into the encoder. Buffers are modified in place (same size, PTS,
+        // duration, caps).
+        if let Some(pad) = avol.static_pad("src") {
+            let ld = loudness.clone();
+            let tap = monitor_tap.clone();
+            pad.add_probe(gst::PadProbeType::BUFFER, move |_, info| {
+                if let Some(gst::PadProbeData::Buffer(buf)) = &mut info.data {
+                    ld.process_buffer(buf.make_mut());
+                    tap.offer_audio(buf);
+                }
+                gst::PadProbeReturn::Ok
+            });
+        }
         Ok(Self {
             pipeline,
             video,
@@ -406,6 +442,7 @@ impl ProgramPipeline {
             format: f,
             monitor_tap,
             monitor,
+            loudness,
             shared: Arc::new(Shared {
                 epoch: AtomicU64::new(0),
                 playing: AtomicBool::new(false),
@@ -440,10 +477,11 @@ impl ProgramPipeline {
         let shared = self.shared.clone();
         let status = self.status.clone();
         let delay = self.reconnect_delay;
+        let loudness = self.loudness.clone();
         *guard = Some(
             std::thread::Builder::new()
                 .name("program-supervisor".into())
-                .spawn(move || supervise(pipeline, shared, status, delay))
+                .spawn(move || supervise(pipeline, shared, status, loudness, delay))
                 .expect("spawn supervisor"),
         );
     }
@@ -534,13 +572,15 @@ impl ProgramPipeline {
         }
     }
 
+    /// Pushes program audio. The monitor gets its copy after the normalizer (pad probe on
+    /// the `volume` src pad, ADR 0002 §6), not here.
     pub fn push_audio(&self, buf: gst::Buffer) -> Result<(), gst::FlowError> {
-        let tap_copy = buf.clone();
-        let r = self.audio.push_buffer(buf).map(|_| ());
-        if r.is_ok() {
-            self.monitor_tap.offer_audio(&tap_copy);
-        }
-        r
+        self.audio.push_buffer(buf).map(|_| ())
+    }
+
+    /// Live loudness control (ADR 0002); always valid, off by default.
+    pub fn loudness(&self) -> LoudnessHandle {
+        self.loudness.clone()
     }
 
     /// Queued bytes in the video appsrc (diagnostics / overload detection).
@@ -619,7 +659,13 @@ fn describe_error(msg: &gst::message::Error) -> String {
     )
 }
 
-fn supervise(pipeline: gst::Pipeline, shared: Arc<Shared>, status: StatusHandle, delay: Duration) {
+fn supervise(
+    pipeline: gst::Pipeline,
+    shared: Arc<Shared>,
+    status: StatusHandle,
+    loudness: LoudnessHandle,
+    delay: Duration,
+) {
     let bus = pipeline.bus().expect("pipeline has a bus");
     let mut first = true;
     'outer: while !shared.shutdown.load(Ordering::Acquire) {
@@ -680,6 +726,18 @@ fn supervise(pipeline: gst::Pipeline, shared: Arc<Shared>, status: StatusHandle,
             };
             use gst::MessageView as V;
             match msg.view() {
+                V::Error(e)
+                    if e.src()
+                        .is_some_and(|s| s.name().as_str() == crate::loudness::METER_NAME) =>
+                {
+                    // ADR 0002 §5: a meter fault never restarts the program pipeline.
+                    loudness.fault_now(&format!("meter error: {}", describe_error(e)));
+                }
+                V::Element(el) => {
+                    if let Some(st) = el.structure() {
+                        loudness.on_element_message(st);
+                    }
+                }
                 V::Error(e) => {
                     let d = describe_error(e);
                     tracing::error!(error = %d, "program pipeline error; restarting output");
@@ -732,6 +790,33 @@ fn sleep_unless(shared: &Shared, d: Duration) -> bool {
 mod tests {
     use super::*;
     use crate::format::AUDIO_CHUNK_SAMPLES;
+
+    /// ADR 0002: the meter and gain sit between `asrc` and `aconv`, off by default.
+    #[test]
+    fn loudness_chain_is_wired_and_off_by_default() {
+        let fmt: ProgramFormat = "1920x1080@50".parse().unwrap();
+        let cfg = ProgramConfig::new(fmt, Output::Null);
+        let p = ProgramPipeline::new(&cfg, StatusHandle::default()).expect("program pipeline");
+        let peer = |name: &str| {
+            p.pipeline
+                .by_name(name)
+                .and_then(|e| e.static_pad("src"))
+                .and_then(|pad| pad.peer())
+                .and_then(|pad| pad.parent_element())
+                .map(|e| e.name().to_string())
+        };
+        assert_eq!(peer("asrc").as_deref(), Some(crate::loudness::METER_NAME));
+        assert_eq!(
+            peer(crate::loudness::METER_NAME).as_deref(),
+            Some(crate::loudness::VOLUME_NAME)
+        );
+        assert_eq!(peer(crate::loudness::VOLUME_NAME).as_deref(), Some("aconv"));
+        let st = p.loudness().state();
+        assert!(!st.enabled);
+        let avol = p.pipeline.by_name(crate::loudness::VOLUME_NAME).unwrap();
+        assert_eq!(avol.property::<f64>("volume"), 1.0);
+        p.shutdown();
+    }
 
     /// Issue #18: with an encoder slower than real time, the program input stays bounded by
     /// time (not by bytes, which grow with the frame size), drops are counted, and the

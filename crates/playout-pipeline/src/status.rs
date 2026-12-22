@@ -65,6 +65,8 @@ pub enum EventKind {
     ItemSkipped,
     /// A segment could not be fetched or decoded; its span was filled.
     SegmentFailed,
+    /// Loudness normalization faulted and fell back to pass-through (ADR 0002 §5).
+    LoudnessFault,
 }
 
 /// Notable occurrence, kept in a bounded ring for the control API.
