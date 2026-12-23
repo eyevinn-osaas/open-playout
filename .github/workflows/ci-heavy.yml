@@ -1,5 +1,6 @@
 # Slow suites: real-decode segment tests and the broadcast quality gate (docs/quality-gate.md).
-# Not run on every push: nightly, on release tags, on demand, and on PRs that touch the media path.
+# Not run on every push: nightly, on release tags, on demand, after merges to main and on PRs that touch the media
+# path. The loudness end-to-end (ADR 0002) runs on main / schedule / tags / dispatch only, never as a PR check.
 name: ci-heavy
 
 on:
@@ -7,6 +8,14 @@ on:
     - cron: "17 3 * * *"
   push:
     tags: ["v*"]
+    branches: [main]
+    paths:   # not evaluated for tag pushes
+      - "crates/playout-pipeline/**"
+      - "crates/playout-core/src/loudness.rs"
+      - "crates/playout-server/src/control/**"
+      - "tests/quality/**"
+      - "scripts/e2e-m1.sh"
+      - ".github/workflows/ci-heavy.yml"
   workflow_dispatch:
   pull_request:
     paths:
@@ -72,10 +81,16 @@ jobs:
         run: scripts/e2e-m1.sh quality-selftest
       - name: M1 end-to-end + quality gate on the real server output
         run: scripts/e2e-m1.sh all quality
+      - name: Loudness normalization on the real SRT output (R128 on, off = transparent, live toggle; not a PR check)
+        if: github.event_name != 'pull_request'
+        run: scripts/e2e-m1.sh loudness
       - name: Publish quality report
         if: always()
         run: |
           [ -f target/e2e/quality.md ] && cat target/e2e/quality.md >> "$GITHUB_STEP_SUMMARY" || true
+          for m in on off toggle; do
+            [ -f "target/e2e/loudness-$m/quality.md" ] && { echo "## loudness-$m"; cat "target/e2e/loudness-$m/quality.md"; } >> "$GITHUB_STEP_SUMMARY" || true
+          done
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -87,4 +102,7 @@ jobs:
             target/e2e/*.report
             target/e2e/*.server.log
             target/e2e/quality-selftest/*.txt
+            target/e2e/loudness-*/quality.*
+            target/e2e/loudness-*/*.log
+            target/e2e/loudness-*/loudness.start.json
           if-no-files-found: ignore

@@ -23,7 +23,10 @@ python3 -I tests/quality/quality_gate.py capture.ts \
 # 2. end to end: server -> SRT -> capture -> gate (clip is generated at -23 LUFS)
 scripts/e2e-m1.sh quality               # reports in target/e2e/quality.{json,txt,md}
 
-# 3. the gate's own self-test: golden stream passes, 40+ broken streams fail for the right reason
+# 3. loudness normalization (ADR 0002) on the real SRT output; `run` mode with the mock TAMS gateway
+scripts/e2e-m1.sh loudness              # = loudness-on loudness-off loudness-toggle; reports in target/e2e/loudness-*/
+
+# 4. the gate's own self-test: golden stream passes, 40+ broken streams fail for the right reason
 scripts/e2e-m1.sh quality-selftest      # or: python3 -I tests/quality/selftest.py
 ```
 
@@ -75,6 +78,12 @@ SEI), `slices` (info).
 Audio (`audio.*`): `params` (AAC profile/rate/channels), `bitrate`, `cadence`, `av_initial_offset`, `av_drift`,
 `loudness`, `true_peak`, `lra`, `loudness_transparent` (needs `--reference`: output level equals source level),
 `silence` (advisory).
+
+`audio.loudness_transparent` is only expected to pass with loudness normalization **off** (ADR 0002 §4: off means
+`volume` 1.0 and the limiter bypassed). With normalization on, the server deliberately changes the programme level, so
+a source that is not already at the target fails the transparency check by design; check `audio.loudness` and
+`audio.true_peak` instead. Conversely, `audio.loudness` against -23 LUFS only makes sense for an off-target source when
+normalization is on (or when the source is already at -23 LUFS).
 SCTE-35 (`scte35.*`): `present` (reports NOT PRESENT as `N/A`; `scte35.require=true` makes it a FAIL),
 `registration`, `crc`, `structure`, `splice_time` (pts_time + pts_adjustment lands in the stream), `preroll`,
 `idr_at_splice` (an IDR access unit with in-band SPS/PPS sits at the splice PTS).
@@ -103,10 +112,29 @@ section builder is byte-identical to TSDuck's `tstabcomp` output and TSDuck deco
 ## CI
 
 `.github/workflows/ci.yml`: job `rust` runs `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets
--- -D warnings`, `cargo test --workspace`; job `quality-gate` installs GStreamer, SRT tools, ffmpeg and the official
-TSDuck `.deb`, runs the self-test and `scripts/e2e-m1.sh all quality` with `QG_STRICT=1`, and uploads
-`quality.{json,txt,md}` (also in the job summary). The workflow was authored without a runner, so package names
+-- -D warnings`, `cargo test --workspace`. `.github/workflows/ci-heavy.yml`: job `quality-gate` installs GStreamer, SRT
+tools, ffmpeg and the official TSDuck `.deb`, runs the self-test and `scripts/e2e-m1.sh all quality` with `QG_STRICT=1`,
+outside pull requests also `scripts/e2e-m1.sh loudness`, and uploads `quality.{json,txt,md}` (also in the job summary). The workflow was authored without a runner, so package names
 may need a tweak on first run.
+
+## Loudness end-to-end (`scripts/e2e-m1.sh loudness`)
+
+The playlist is five 20 s items at -23 / -17 / -29 / -17 / -29 LUFS (440 Hz tone, `E2E_LOUDNESS_ITEM_SECS` changes the
+length), served by `tests/mock_tams` and played with `playout-server run`; the helper is
+`tests/quality/tools/loudness_e2e.py`. As authored it integrates to about -20 LUFS, so the absolute check only passes
+when the normalizer works.
+
+| Scenario | Control | Must pass |
+|---|---|---|
+| `loudness-on` | `PUT /api/loudness {"enabled":true,"preset":"r128"}` during the -23 LUFS opener | whole gate; `audio.loudness` -23 LUFS +-1 LU and `audio.true_peak` <= -1 dBTP (ffmpeg `ebur128=peak=true`) are PASS |
+| `loudness-off` | `PUT /api/loudness {"enabled":false,...}` | whole gate with `--reference` = the source audio of the playlist; `audio.loudness_transparent` PASS (+-0.5 LU); `audio.loudness` is `WAIVED` (the source is off target on purpose) |
+| `loudness-toggle` | `PUT /api/loudness` flipped on/off every 10 s for the whole run | whole gate (`audio.loudness` `WAIVED`); TR 101 290 `tr.cc`, `tr.pcr_discontinuity`, `tr.pcr_repetition`, `tr.pcr_accuracy`, `tr.sync_loss`, `tsd.continuity` and `audio.cadence` / `video.cadence` PASS: no TS discontinuity from a live switch |
+
+Each scenario also asserts the listed check ids by name in `quality.json` (a SKIPPED or missing check is a failure, not a
+pass), runs `tests/e2e/analyze_ts.py` on the capture, requires every `PUT` to return 200 with the requested `enabled`, and
+requires a clean server exit at the end of the playlist without a panic. It runs in `ci-heavy.yml` on `main`, nightly, on
+tags and on demand, not as a PR check. The tones are steady sines (crest factor 3 dB), so the true-peak limit is
+checked, but the limiter is not driven into gain reduction. Not exercised: a broadcaster's downstream loudness check.
 
 ## Known limits
 

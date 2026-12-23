@@ -113,6 +113,7 @@ lra_max_lu = 20.0
 # Loudness is only meaningful on enough programme material (BS.1770 gating blocks 400 ms, 75 % overlap).
 min_loudness_duration_s = 5.0
 # If a reference media file is given (--reference), the playout path must be level transparent.
+# Only meaningful with loudness normalization off (ADR 0002 s4); with it on the level is changed on purpose.
 reference_delta_max_lu = 0.5
 # R37: sound may lead picture by at most 40 ms and lag by at most 60 ms.
 av_audio_early_max_ms = 40.0
