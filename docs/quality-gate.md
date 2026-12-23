@@ -135,6 +135,8 @@ pass), runs `tests/e2e/analyze_ts.py` on the capture, requires every `PUT` to re
 requires a clean server exit at the end of the playlist without a panic. It runs in `ci-heavy.yml` on `main`, nightly, on
 tags and on demand, not as a PR check. The tones are steady sines (crest factor 3 dB), so the true-peak limit is
 checked, but the limiter is not driven into gain reduction. Not exercised: a broadcaster's downstream loudness check.
+All three scenarios waive `video.vbv_underflow` (shown as `WAIVED`, never PASS): a pre-existing video encoder finding,
+not in scope of the loudness e2e (#17) and tracked in #29; the `quality` scenario does not waive it.
 
 ## Known limits
 

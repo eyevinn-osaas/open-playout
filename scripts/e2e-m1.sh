@@ -267,13 +267,15 @@ scenario_loudness() { # on | off | toggle
   analyze "$ts" --expect-duration "$EXPECT_SECS" --duration-tol 1.0
   # Absolute -23 LUFS is only expected with normalization on. Off/toggle: the playlist is deliberately off target, so
   # audio.loudness is waived (shown as WAIVED, never PASS) and the scenario asserts its own checks below.
-  printf '[waivers]\n"audio.loudness" = "e2e loudness-%s: source playlist is deliberately not at -23 LUFS (normalization off for all or part of the run)"\n' "$mode" >"$d/waivers.toml"
-  local qg=(python3 -I "$ROOT/tests/quality/quality_gate.py" "$ts" --json "$d/quality.json" --text "$d/quality.txt" --markdown "$d/quality.md" --quiet)
+  # video.vbv_underflow is waived in all three: a pre-existing video encoder finding outside the loudness e2e (#17).
+  printf '[waivers]\n"video.vbv_underflow" = "e2e loudness-%s: pre-existing video encoder finding, not in scope of the loudness e2e (#17); tracked in #29"\n' "$mode" >"$d/waivers.toml"
+  [[ $mode == on ]] || printf '"audio.loudness" = "e2e loudness-%s: source playlist is deliberately not at -23 LUFS (normalization off for all or part of the run)"\n' "$mode" >>"$d/waivers.toml"
+  local qg=(python3 -I "$ROOT/tests/quality/quality_gate.py" "$ts" --json "$d/quality.json" --text "$d/quality.txt" --markdown "$d/quality.md" --quiet --waivers "$d/waivers.toml")
   local want=()
   case "$mode" in
     on) want=(audio.loudness=PASS audio.true_peak=PASS) ;;
-    off) qg+=(--reference "$media/reference.wav" --waivers "$d/waivers.toml"); want=(audio.loudness_transparent=PASS audio.true_peak=PASS) ;;
-    toggle) qg+=(--waivers "$d/waivers.toml")
+    off) qg+=(--reference "$media/reference.wav"); want=(audio.loudness_transparent=PASS audio.true_peak=PASS) ;;
+    toggle)
       want=(tr.cc=PASS tr.pcr_discontinuity=PASS tr.pcr_repetition=PASS tr.pcr_accuracy=PASS tr.sync_loss=PASS audio.cadence=PASS video.cadence=PASS)
       command -v tsp >/dev/null && want+=(tsd.continuity=PASS) ;;
   esac
