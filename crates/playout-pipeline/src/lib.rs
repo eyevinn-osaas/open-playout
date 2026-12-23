@@ -11,6 +11,7 @@
 #![allow(unknown_lints)]
 #![allow(clippy::manual_is_multiple_of, clippy::chunks_exact_to_as_chunks)]
 
+mod cbr;
 pub mod clip;
 pub mod driver;
 pub mod engine;

@@ -16,6 +16,7 @@
 //! calls, measured accuracy and pitfalls: `crates/playout-pipeline/SPIKE-M3.md`); a WHEP
 //! monitor branch tees off after the muxer.
 
+use crate::cbr::{filler_nal, filler_run, CbrBucket, X264_VBV_INIT_PERMILLE};
 use crate::format::ProgramFormat;
 use crate::loudness::LoudnessHandle;
 use crate::monitor::{MonitorConfig, MonitorHandle, MonitorTap};
@@ -41,24 +42,6 @@ pub enum Output {
     File(PathBuf),
     /// Discard (tests).
     Null,
-}
-
-/// Smallest filler data NAL unit: start code (4) + header (1) + trailing bits (1).
-const FILLER_MIN: usize = 6;
-
-/// Position and length of the run of 0xFF bytes in the filler data NAL unit (type 12) of an access
-/// unit, i.e. the bytes that can be dropped without touching the picture.
-fn filler_run(d: &[u8]) -> Option<(usize, usize)> {
-    let mut i = 0;
-    while i + 4 < d.len() {
-        if d[i] == 0 && d[i + 1] == 0 && d[i + 2] == 1 && d[i + 3] & 0x1F == 12 {
-            let from = i + 4;
-            let n = d[from..].iter().take_while(|b| **b == 0xFF).count();
-            return (n > 0).then_some((from, n));
-        }
-        i += 1;
-    }
-    None
 }
 
 /// SCTE-35 output on the transport stream (`mpegtsmux scte-35-pid`). `None` in
@@ -352,64 +335,62 @@ impl ProgramPipeline {
         .context("linking audio branch")?;
         gst::Element::link_many([&mux, &outq, &sink]).context("linking mux to sink")?;
 
-        // Exact CBR: x264's rate control does not count every byte of the byte stream (it is a few
-        // bytes per picture off), so the elementary stream drifts against the declared HRD rate and a
-        // long run eventually underflows (or overflows) the CPB. Keep the cumulative size on the declared
-        // rate by shrinking the encoder's filler data NAL unit when ahead and appending one when behind.
+        // Exact CBR (issue #29): keep the elementary stream inside the leaky bucket of the signalled HRD
+        // (R = bitrate, B = bitrate * vbv-buf-capacity, initial fill = x264 vbv-init), see `crate::cbr`.
+        // Filler is appended only when the bucket would overflow B, so the CPB refills after an IDR like
+        // x264 intends; bytes x264 does not count (h264parse SPS/PPS before every IDR) are taken from
+        // x264's own filler, which marks a full encoder bucket. Errors here never stop the output: a
+        // buffer that cannot be rewritten is passed on unchanged.
         if let Some(pad) = vcaps.static_pad("src") {
-            let per_au =
-                cfg.video_bitrate_kbps as f64 * 1000.0 / 8.0 * f.fps_den as f64 / f.fps_num as f64;
-            // picture count, target size, actual size, last pts
-            let st = Mutex::new((0u64, 0.0f64, 0u64, None::<gst::ClockTime>));
+            let rate_bps = u64::from(cfg.video_bitrate_kbps) * 1000;
+            let cpb_bits = rate_bps * u64::from(cfg.vbv_buf_ms.max(40)) / 1000;
+            let init_bits = cpb_bits * X264_VBV_INIT_PERMILLE / 1000;
+            let bucket = Mutex::new(CbrBucket::new(
+                rate_bps,
+                cpb_bits,
+                init_bits,
+                f.frame_duration().nseconds(),
+            ));
             pad.add_probe(gst::PadProbeType::BUFFER, move |_, info| {
                 if let Some(gst::PadProbeData::Buffer(buf)) = &mut info.data {
-                    let mut g = st.lock().unwrap();
-                    let pts = buf.pts();
-                    if g.3.zip(pts).is_some_and(|(a, b)| b < a) {
-                        *g = (0, 0.0, 0, None); // timeline restarted
+                    let mut b = bucket
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    if b.arrive(buf.dts_or_pts().map(|t| t.nseconds())) {
+                        tracing::debug!("cbr filler: bucket (re)started at {:?}", buf.dts_or_pts());
                     }
-                    g.3 = pts;
-                    let mut size = buf.size() as u64;
-                    if g.0 == 0 {
-                        g.1 = size as f64; // anchor on the first picture
-                    } else {
-                        g.1 += per_au;
-                    }
-                    g.0 += 1;
-                    let delta = size as f64 - (g.1 - g.2 as f64);
-                    if delta >= 1.0 {
-                        // Ahead of the declared rate: shrink the filler data NAL unit of this picture.
-                        let shrunk = buf.map_readable().ok().and_then(|map| {
-                            let (from, len) = filler_run(map.as_slice())?;
-                            let cut = (delta as usize).min(len);
+                    let mut size = buf.size();
+                    let shrunk = buf.map_readable().ok().and_then(|map| {
+                        let (from, len) = filler_run(map.as_slice())?;
+                        let cut = b.shrink(size, len);
+                        (cut > 0).then(|| {
                             let mut v = map.as_slice().to_vec();
                             v.drain(from..from + cut);
-                            Some((v, cut))
-                        });
-                        if let Some((v, cut)) = shrunk.filter(|(_, c)| *c > 0) {
-                            let mut nb = gst::Buffer::from_mut_slice(v);
-                            let _ = buf.copy_into(
-                                nb.get_mut().unwrap(),
-                                gst::BufferCopyFlags::FLAGS
-                                    | gst::BufferCopyFlags::TIMESTAMPS
-                                    | gst::BufferCopyFlags::META,
-                                ..,
-                            );
-                            size -= cut as u64;
-                            *buf = nb;
+                            (v, cut)
+                        })
+                    });
+                    if let Some((v, cut)) = shrunk {
+                        let mut nb = gst::Buffer::from_mut_slice(v);
+                        if let Some(dst) = nb.get_mut() {
+                            if buf
+                                .copy_into(
+                                    dst,
+                                    gst::BufferCopyFlags::FLAGS
+                                        | gst::BufferCopyFlags::TIMESTAMPS
+                                        | gst::BufferCopyFlags::META,
+                                    ..,
+                                )
+                                .is_ok()
+                            {
+                                size -= cut;
+                                *buf = nb;
+                            }
                         }
                     }
-                    g.2 += size;
-                    let deficit = g.1 - g.2 as f64;
-                    // Behind: append a filler data NAL unit (start code, header 0x0C, 0xFF, trailing bits).
-                    if deficit >= FILLER_MIN as f64 {
-                        let total = deficit as usize;
-                        let mut v = Vec::with_capacity(total);
-                        v.extend_from_slice(&[0, 0, 0, 1, 0x0C]);
-                        v.resize(total - 1, 0xFF);
-                        v.push(0x80);
-                        g.2 += total as u64;
-                        buf.make_mut().append_memory(gst::Memory::from_mut_slice(v));
+                    let add = b.remove(size);
+                    if add > 0 {
+                        buf.make_mut()
+                            .append_memory(gst::Memory::from_mut_slice(filler_nal(add)));
                     }
                 }
                 gst::PadProbeReturn::Ok
