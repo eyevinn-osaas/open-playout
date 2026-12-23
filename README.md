@@ -208,7 +208,7 @@ Pass sensitive options as `{{secrets.NAME}}` references. The image publishes no 
 
 ```sh
 cargo fmt --all -- --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace
-scripts/e2e-m1.sh all            # local file to SRT, quality gate (needs ffmpeg, gst-launch; TSDuck optional)
+scripts/e2e-m1.sh all quality    # local file to SRT, quality gate (needs ffmpeg, gst-launch; TSDuck optional)
 scripts/e2e-m2.sh               # TAMS playlist against a mock gateway
 scripts/e2e-m3.sh all           # live edits, live flows, SCTE-35
 scripts/e2e-m4.sh               # WHEP monitor and TURN (needs coturn)

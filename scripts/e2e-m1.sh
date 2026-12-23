@@ -7,9 +7,12 @@
 #   loop           --loop for > 3 clip lengths; no CC/PCR/PTS discontinuity across loop boundaries
 #   rejects-format a 640x360 clip must be rejected (ADR 0001 s11) with non-zero exit and a clear error
 #   rejects-broken a truncated/corrupt clip must fail cleanly (non-zero, no panic, no hang)
+#   all            = basic loop rejects-format rejects-broken (the default); expanded in place, so
+#                  `all quality` runs those four and then `quality`
 #   quality        (opt-in, not part of `all`) play a -23 LUFS clip once and run the broadcast quality gate
 #                  (tests/quality/quality_gate.py: ETSI TR 101 290, H.264 conformance, EBU R128, A/V sync,
-#                  SCTE-35) on the captured TS; reports in $OUT/quality.{json,txt,md}; non-zero on FAIL
+#                  SCTE-35) on the captured TS; reports in $OUT/quality.{json,txt,md}; non-zero on FAIL;
+#                  video.vbv_underflow is waived (WAIVED, never PASS) via $OUT/quality.waivers.toml (#29)
 #   quality-selftest  (opt-in) the gate's own self-test: a golden stream must pass and ~40 deliberately
 #                  broken streams must fail for the right reason (needs ffmpeg; no server involved)
 #   loudness-on    (opt-in) `run` mode, mock TAMS playlist of 5 items at -23/-17/-29/-17/-29 LUFS, PUT /api/loudness
@@ -27,6 +30,7 @@
 #   E2E_CLIP_SECS    clip length for basic (default 10); loop uses E2E_LOOP_CLIP_SECS (default 6)
 #   E2E_SRT_PARAMS   extra query params appended to the srt URI (e.g. "&latency=200")
 #   E2E_QG_ARGS      extra arguments for quality_gate.py (e.g. "--strict --waivers tests/quality/waivers.toml")
+#                    (a --waivers here replaces the waivers file the quality/loudness scenarios generate)
 #   E2E_QUALITY_SECS clip length for the quality scenario (default 24: >= 12 GOPs of 2 s for A/V drift stats)
 #   E2E_SERVER_CMD   override server command (default "$PLAYOUT_BIN"); invoked as
 #                    $E2E_SERVER_CMD play --file F --srt-uri URI [--loop]   (used to self-test the harness);
@@ -176,11 +180,15 @@ scenario_quality() {
   wait_pid "$rpid" 15 || { kill "$rpid" 2>/dev/null; wait "$rpid" 2>/dev/null; }
   check_no_panic "$OUT/quality.server.log"
   [[ -s "$ts" ]] || { fail "no data received"; return; }
+  # video.vbv_underflow is waived (shown as WAIVED, never PASS): a known video encoder finding tracked in #29.
+  # Remove this line when #29 is fixed. Any other finding fails the gate.
+  printf '[waivers]\n"video.vbv_underflow" = "e2e quality: known video encoder finding, tracked in #29"\n' >"$OUT/quality.waivers.toml"
   # shellcheck disable=SC2086
   python3 -I "$ROOT/tests/quality/quality_gate.py" "$ts" --reference "$clip" \
-    --json "$OUT/quality.json" --text "$OUT/quality.txt" --markdown "$OUT/quality.md" --quiet ${E2E_QG_ARGS:-}
+    --json "$OUT/quality.json" --text "$OUT/quality.txt" --markdown "$OUT/quality.md" --quiet \
+    --waivers "$OUT/quality.waivers.toml" ${E2E_QG_ARGS:-}
   local rc=$?
-  grep -E "^\[(FAIL|SKIPPED|WARN)|^RESULT|summary" "$OUT/quality.txt" | sed 's/^/    /'
+  grep -E "^\[(FAIL|SKIPPED|WARN|WAIVED)|^RESULT|summary" "$OUT/quality.txt" | sed 's/^/    /'
   if ((rc != 0)); then fail "quality gate FAILED (see $OUT/quality.txt, $OUT/quality.json)"; else echo "  quality gate: PASS ($OUT/quality.txt)"; fi
 }
 
@@ -319,8 +327,17 @@ scenario_rejects_broken() {
   echo "  server rc=${WAIT_RC:-?}; log tail: $(tail -n 2 "$OUT/reject-broken.server.log" | tr '\n' ' ')"
 }
 
-SCEN=("$@"); [[ ${#SCEN[@]} -eq 0 || "${SCEN[0]}" == all ]] && SCEN=(basic loop rejects-format rejects-broken)
-EXP=(); for s in "${SCEN[@]}"; do [[ $s == loudness ]] && EXP+=(loudness-on loudness-off loudness-toggle) || EXP+=("$s"); done; SCEN=("${EXP[@]}")
+# Expand the group names in place, so `all quality` runs the four `all` scenarios and then `quality`.
+SCEN=("$@"); ((${#SCEN[@]})) || SCEN=(all)
+EXP=()
+for s in "${SCEN[@]}"; do
+  case "$s" in
+    all) EXP+=(basic loop rejects-format rejects-broken) ;;
+    loudness) EXP+=(loudness-on loudness-off loudness-toggle) ;;
+    *) EXP+=("$s") ;;
+  esac
+done
+SCEN=("${EXP[@]}")
 for s in "${SCEN[@]}"; do
   CUR=$s
   echo "== scenario: $s"

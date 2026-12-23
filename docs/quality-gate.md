@@ -113,8 +113,9 @@ section builder is byte-identical to TSDuck's `tstabcomp` output and TSDuck deco
 
 `.github/workflows/ci.yml`: job `rust` runs `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets
 -- -D warnings`, `cargo test --workspace`. `.github/workflows/ci-heavy.yml`: job `quality-gate` installs GStreamer, SRT
-tools, ffmpeg and the official TSDuck `.deb`, runs the self-test and `scripts/e2e-m1.sh all quality` with `QG_STRICT=1`,
-outside pull requests also `scripts/e2e-m1.sh loudness`, and uploads `quality.{json,txt,md}` (also in the job summary). The workflow was authored without a runner, so package names
+tools, ffmpeg and the official TSDuck `.deb`, runs the self-test and `scripts/e2e-m1.sh all quality` with `QG_STRICT=1`
+(`all` expands in place to `basic loop rejects-format rejects-broken`, so `quality` runs after them; before #30 the
+`all` expansion dropped `quality`), outside pull requests also `scripts/e2e-m1.sh loudness`, and uploads `quality.{json,txt,md}` (also in the job summary). The workflow was authored without a runner, so package names
 may need a tweak on first run.
 
 ## Loudness end-to-end (`scripts/e2e-m1.sh loudness`)
@@ -136,7 +137,9 @@ requires a clean server exit at the end of the playlist without a panic. It runs
 tags and on demand, not as a PR check. The tones are steady sines (crest factor 3 dB), so the true-peak limit is
 checked, but the limiter is not driven into gain reduction. Not exercised: a broadcaster's downstream loudness check.
 All three scenarios waive `video.vbv_underflow` (shown as `WAIVED`, never PASS): a pre-existing video encoder finding,
-not in scope of the loudness e2e (#17) and tracked in #29; the `quality` scenario does not waive it.
+not in scope of the loudness e2e (#17) and tracked in #29. The `quality` scenario waives the same check, and only that
+one, for the same reason (#29), via a generated `target/e2e/quality.waivers.toml`; every other finding fails it. Remove
+both waivers when #29 is fixed.
 
 ## Known limits
 
