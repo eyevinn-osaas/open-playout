@@ -81,6 +81,8 @@ type PreflightFn = Arc<
 >;
 
 type Reply = oneshot::Sender<Result<EditApplied, ControlError>>;
+/// A control reply held back until the view it acknowledges is published.
+type Ack = (Reply, Result<EditApplied, ControlError>);
 
 #[allow(clippy::large_enum_variant)] // control requests are rare
 enum Msg {
@@ -767,13 +769,28 @@ impl<R: ClipResolver> Driver<R> {
     }
 
     fn execute(&mut self, now: i64, decisions: Vec<Decision>) {
+        let mut acks = Vec::new();
         for d in &decisions {
             self.record(now, d);
-            self.apply(now, d);
+            if let Some(ack) = self.apply(now, d) {
+                acks.push(ack);
+            }
+        }
+        if acks.is_empty() {
+            return;
+        }
+        // Publish first, reply second: a caller that sees the acknowledgement must also see the
+        // edited playlist and view in `playlist()` / `view()`. This runs after every decision of
+        // the pass so the snapshot includes all of them (`taking` included).
+        self.refresh_view(now);
+        for (reply, result) in acks {
+            let _ = reply.send(result);
         }
     }
 
-    fn apply(&mut self, now: i64, d: &Decision) {
+    /// Carries out one decision. Control replies are returned instead of sent so that
+    /// `execute` can publish the new view before the caller is acknowledged.
+    fn apply(&mut self, now: i64, d: &Decision) -> Option<Ack> {
         match d {
             Decision::Resolve { slot, .. } => {
                 if self.taking_item.as_deref() == Some(slot.item_id.as_str()) {
@@ -830,29 +847,30 @@ impl<R: ClipResolver> Driver<R> {
                 if *effect == EffectKind::Took && expected_at_ns.is_none() {
                     self.taking_item = item_id.clone();
                 }
-                if let Some(p) = self.pending.remove(request_id) {
-                    let effects = vec![EditEffect {
-                        kind: *effect,
-                        item_id: item_id.clone(),
-                        expected_at_ns: *expected_at_ns,
-                    }];
-                    let _ = p.reply.send(Ok(EditApplied {
+                let _ = now;
+                let p = self.pending.remove(request_id)?;
+                let effects = vec![EditEffect {
+                    kind: *effect,
+                    item_id: item_id.clone(),
+                    expected_at_ns: *expected_at_ns,
+                }];
+                return Some((
+                    p.reply,
+                    Ok(EditApplied {
                         revision: *revision,
                         frozen_until_ns: *frozen_until_ns,
                         effects,
                         expected_at_ns: *expected_at_ns,
                         unverified_items: p.unverified,
-                    }));
-                }
-                let _ = now;
+                    }),
+                ));
             }
             Decision::EditRejected {
                 request_id,
                 rejection,
             } => {
-                if let Some(p) = self.pending.remove(request_id) {
-                    let _ = p.reply.send(Err(ControlError::Rejected(rejection.clone())));
-                }
+                let p = self.pending.remove(request_id)?;
+                return Some((p.reply, Err(ControlError::Rejected(rejection.clone()))));
             }
             Decision::Cue(cue) => {
                 self.link.send(EngineCmd::Cue { cue: cue.clone() });
@@ -890,6 +908,7 @@ impl<R: ClipResolver> Driver<R> {
             // LiveStarved / LiveResumed / LiveResynced and CueMissed are recorded as events only.
             _ => {}
         }
+        None
     }
 
     /// Resolves a live window on the runtime (long-poll included) and reports it back.
