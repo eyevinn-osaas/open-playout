@@ -14,7 +14,7 @@ Catalog metadata: `catalog/service.json`. Design rules: ADR 0001 section 10.
 - Secrets: pass sensitive options as `{{secrets.NAME}}` references; the platform resolves them before start.
   The entrypoint refuses to start if a literal `{{secrets.` is still present (reports the variable name only).
   The server never logs secret values (`hide_env_values`, redacted `Debug`); the smoke test greps the logs for sentinels.
-- Suggested resources: 1 vCPU+ and 1024 MiB (two x264 encoders + decoders; srt-splice uses 512 MiB). Not yet measured with real media.
+- Resources: `memory-mib` `2048` in `catalog/service.json`; CPU needs depend on `PLAYOUT_FORMAT`, see [Resources per format](#resources-per-format).
 
 ## Environment variables
 
@@ -95,6 +95,7 @@ only validates, sets block defaults for the two `PLAYOUT_ALLOW_EMPTY`/`PLAYOUT_I
 | Variable | Default | Meaning |
 |---|---|---|
 | `PLAYOUT_QP_MIN` | `20` | x264 minimum QP |
+| `PLAYOUT_X264_PRESET` | by format: `veryfast` up to the 1920x1080@30 pixel rate (inclusive), `superfast` above (1080p50/60) | x264 `speed-preset` of the program encode. Accepted: `ultrafast`, `superfast`, `veryfast`, `faster`, `fast`, `medium`; any other value (or empty) silently falls back to the format default. Slower presets need more CPU than measured below. Env-only, not a catalog option (an advanced knob like `PLAYOUT_QP_MIN`) |
 | `PLAYOUT_VBV_BUF_MS` | `140` | x264 VBV buffer |
 | `RUST_LOG` | `info` | Log filter (stderr) |
 | `GST_DEBUG` | unset | GStreamer debug (may be verbose, no secrets expected) |
@@ -117,8 +118,8 @@ What an admin sets when importing the block (the OSC builder takes a public GitH
 | Service kind / category / license | instance / media / Apache-2.0 |
 | Container port | `8080` (also the default of `HTTP_PORT`; the platform may override it by setting `HTTP_PORT`) |
 | Health / readiness | `GET /health` (liveness), `GET /ready`; the image has a `HEALTHCHECK` on `/ready` |
-| Memory | `memory-mib` `1024` (proposal, 512 is too small for two encoders; verify under load) |
-| CPU | 1 vCPU minimum, 2 recommended (x264 program encode plus monitor encode) |
+| Memory | `memory-mib` `2048` (owner decision on #10; 1080p50 peaked at about 970 MiB RSS in 40 s, see below) |
+| CPU | 1 vCPU for 720p25, **2 vCPU for 1080p50** (see [Resources per format](#resources-per-format)); the catalog entry carries no CPU setting, so the instance tier must give this |
 | Public paths (`public-paths`) | `^/monitor,^/whep,^/health,^/ready,^/version` (viewer page, WHEP signalling and probes). `/whep` must be public because the viewer page calls it with `fetch()`, which cannot follow the OSC auth-gate redirect; it is protected by the bearer token (`CONTROL_API_TOKEN`, or the view-only `MONITOR_VIEW_TOKEN` for monitor links), so **always set `ControlApiToken`**. The rest of the control API stays behind the gate |
 | API docs path | `/openapi.json` (JSON, not an HTML UI) |
 | UDP / node ports | none |
@@ -130,6 +131,33 @@ Option names map to environment variables by converting PascalCase to UPPER_SNAK
 `PLAYOUT_SRT_URI`, `WhepTurnUrls` is `WHEP_TURN_URLS`, `Scte35Enabled` is `SCTE35_ENABLED`). This follows the existing
 entries (`DbUrl`, `AwsAccessKeyId`); confirm it on the first import. `catalog/service.json` also carries the explicit
 `env` for each option.
+
+## Resources per format
+
+Measured for issue #10 by running the real server binary over SRT into a local listener (`scripts/bench-format.sh`),
+8-core runner with the CPU capped by `taskset`, GStreamer 1.22, a looping testsrc2+noise clip, runs of 30 to 40 s.
+"Min vCPU" is the smallest core count that held real time (no "behind real time" warnings, no dropped program frames).
+
+| `PLAYOUT_FORMAT`, video bitrate | Min vCPU | Memory to allocate | Status |
+|---|---|---|---|
+| `1280x720@25`, 4000 kbit/s (default) | 1 | 1 GiB (RSS about 220 MiB) | measured |
+| `1920x1080@50`, 8000 kbit/s | 2 | 2 GiB (RSS max about 970 MiB over 40 s) | measured; **1 vCPU does not hold real time** (behind-real-time warnings and dropped frames, also with `superfast`) |
+| `1920x1080@25`, `1920x1080@30`, `1280x720@50` | not measured | not measured | run `scripts/bench-format.sh SERVER_BIN CPUS FORMAT KBPS SECS` |
+
+`memory-mib` is `2048` so that one catalog entry covers 1080p50. 1080p50 needs 2 vCPU: if the OSC instance tier gives
+less than 2 vCPU, a 1080p50 playout falls behind real time (frames are dropped at the program input, the SRT output keeps
+running). Stay on 720p25 on a 1 vCPU tier.
+
+Caveats:
+- `taskset` pins the process to cores; it is not a cgroup CPU quota, so a container CPU limit may behave differently
+  (throttling in bursts).
+- Runs were 30 to 40 s, not 10 minutes; memory growth over longer runs is not covered. The 10-minute run on Liivo is pending.
+- The bench opens no WHEP viewer. The monitor encoders start with the first viewer and add CPU and memory that is not in these figures.
+- Synthetic test media; real content can encode at a different cost.
+
+**Changing `catalog/service.json` does not change the deployed catalog entry.** A person must import or update the
+`eyevinn-open-playout` entry in the OSC catalog with `memory-mib` `2048` and check the instance tier's vCPU; until then the
+deployed block keeps its old settings. This has not been done.
 
 ## Build and smoke
 

@@ -1445,7 +1445,7 @@ impl Engine {
             if !c.ready {
                 // Start only once a little data is buffered, so the first burst of
                 // slots (up to `lead`) cannot immediately underflow.
-                let min_video = self.cfg.queues.video_frames.min(20);
+                let min_video = self.cfg.queues.video_frames(&self.fmt).min(20);
                 let min_audio = self.cfg.queues.audio_buffers.min(30);
                 let ok = |q: &Option<Arc<crate::queue::BoundedQueue<gst::Buffer>>>, min: usize| {
                     // A full queue cannot buffer more: waiting for `min` would deadlock the clip

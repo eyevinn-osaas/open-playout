@@ -14,7 +14,7 @@
   "port": 8080,
   "deployConfig": {
     "api-docs-path": "/openapi.json",
-    "memory-mib": "1024",
+    "memory-mib": "2048",
     "public-paths": "^/monitor,^/whep,^/health,^/ready,^/version",
     "use-stable-image": "true"
   },

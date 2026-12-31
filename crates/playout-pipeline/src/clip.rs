@@ -209,18 +209,42 @@ pub fn validate_flow_format(
 }
 
 /// Decoded-buffer queue capacities.
+///
+/// The video bound is time, not frames: a frame count grows in memory with the format
+/// (issue #10: 40 frames are 119 MiB at 1080p I420 and two decoders are alive during preload).
+/// [`QueueSizes::video_frames`] converts it for a format. Audio stays counted in buffers: they are
+/// small (about 8 KiB for 1024 stereo F32 samples) and their size does not depend on the video format.
 #[derive(Debug, Clone, Copy)]
 pub struct QueueSizes {
-    pub video_frames: usize,
+    /// Decoded video held per clip decoder, as play time.
+    pub video: Duration,
     pub audio_buffers: usize,
 }
+
+/// Lower bound of a video queue in frames, whatever the frame rate (the engine waits for up to
+/// 20 frames before it takes a clip on air; see `Engine::check_ready`).
+pub const MIN_VIDEO_QUEUE_FRAMES: usize = 20;
 
 impl Default for QueueSizes {
     fn default() -> Self {
         Self {
-            video_frames: 40,
+            // 25 frames at 25 fps, 50 at 50 fps (1080p I420: about 148 MiB per decoder).
+            video: Duration::from_secs(1),
             audio_buffers: 400,
         }
+    }
+}
+
+impl QueueSizes {
+    /// The video bound in frames for `fmt`: `video * fps`, rounded up, at least
+    /// [`MIN_VIDEO_QUEUE_FRAMES`].
+    pub fn video_frames(&self, fmt: &ProgramFormat) -> usize {
+        let ns = self.video.as_nanos();
+        let frames = (ns * u128::from(fmt.fps_num))
+            .div_ceil(1_000_000_000u128 * u128::from(fmt.fps_den.max(1)));
+        usize::try_from(frames)
+            .unwrap_or(usize::MAX)
+            .max(MIN_VIDEO_QUEUE_FRAMES)
     }
 }
 
@@ -282,7 +306,7 @@ impl ClipDecoder {
         let mut audio_entry: Option<gst::Element> = None;
 
         if info.video.is_some() {
-            let q = Arc::new(BoundedQueue::new(sizes.video_frames));
+            let q = Arc::new(BoundedQueue::new(sizes.video_frames(fmt)));
             let conv = mk("videoconvert")?;
             let caps = mk("capsfilter")?;
             caps.set_property(
@@ -585,6 +609,20 @@ pub(crate) fn check_caps(caps: &gst::CapsRef, check: SinkCheck) -> Option<String
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn video_queue_bound_is_time() {
+        let q = super::QueueSizes::default();
+        let f = |s: &str| s.parse::<crate::format::ProgramFormat>().unwrap();
+        assert_eq!(q.video_frames(&f("1280x720@25")), 25);
+        assert_eq!(q.video_frames(&f("1920x1080@50")), 50);
+        assert_eq!(q.video_frames(&f("1920x1080@29.97")), 30);
+        // Never below the engine's on-air threshold.
+        assert_eq!(
+            q.video_frames(&f("320x180@10")),
+            super::MIN_VIDEO_QUEUE_FRAMES
+        );
+    }
+
     use super::*;
 
     fn info(w: u32, h: u32, n: i32, d: i32, rate: u32, ch: u32) -> MediaInfo {

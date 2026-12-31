@@ -80,6 +80,9 @@ pub struct ProgramConfig {
     /// the first frames after a fill small (S6b: 20 -> IDR 227 kbit, `tr.stc_dts` margin 67 ms, CPB
     /// need 335 of 560 kbit; 10, the x264 default, fails both). Steady-state QP of 4 Mbit/s 720p is above it.
     pub qp_min: u32,
+    /// x264 `speed-preset` of the program encode. Default from [`default_x264_preset`] (by pixel
+    /// rate); `PLAYOUT_X264_PRESET` overrides it. An unknown name falls back to the default.
+    pub x264_preset: String,
     /// Delay between (re)connect attempts of the output.
     pub reconnect_delay: Duration,
     /// SCTE-35 PID and heartbeat (None = off).
@@ -107,6 +110,10 @@ impl ProgramConfig {
                 .ok()
                 .and_then(|v| v.parse().ok())
                 .unwrap_or(140),
+            x264_preset: std::env::var("PLAYOUT_X264_PRESET")
+                .ok()
+                .filter(|p| X264_PRESETS.contains(&p.as_str()))
+                .unwrap_or_else(|| default_x264_preset(&format).to_string()),
             reconnect_delay: Duration::from_secs(1),
             scte35: None,
             monitor: MonitorConfig::default(),
@@ -157,6 +164,33 @@ pub struct ProgramPipeline {
 pub const INPUT_MAX_TIME: gst::ClockTime = gst::ClockTime::from_seconds(1);
 
 /// Buffers dropped at the program inputs since the pipeline was built (see [`InputCounter`]).
+/// x264 speed presets accepted by `PLAYOUT_X264_PRESET` (the x264enc `speed-preset` nicks).
+pub const X264_PRESETS: &[&str] = &[
+    "ultrafast",
+    "superfast",
+    "veryfast",
+    "faster",
+    "fast",
+    "medium",
+];
+
+/// Pixel rate (luma samples per second) above which the program encode uses `superfast`
+/// instead of `veryfast`: 1920x1080 at 30 fps. Issue #10: at 1080p50 8 Mbit/s `veryfast`
+/// encodes about 47 fps on one core (decode + monitor included), below real time, so the raw
+/// input backlog grew until the process was killed; `superfast` reaches about 61 fps there.
+pub const SUPERFAST_ABOVE_PIXEL_RATE: u64 = 1920 * 1080 * 30;
+
+/// Default x264 preset for a format: `veryfast` up to 1080p30, `superfast` above (1080p50/60).
+pub fn default_x264_preset(f: &ProgramFormat) -> &'static str {
+    let pixels = u64::from(f.width) * u64::from(f.height);
+    // pixels * fps > limit, with fps = num / den, in integers.
+    if pixels * u64::from(f.fps_num) > SUPERFAST_ABOVE_PIXEL_RATE * u64::from(f.fps_den.max(1)) {
+        "superfast"
+    } else {
+        "veryfast"
+    }
+}
+
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct InputDrops {
     pub video_frames: u64,
@@ -295,7 +329,14 @@ impl ProgramPipeline {
         venc.set_property("bitrate", cfg.video_bitrate_kbps);
         venc.set_property_from_str("pass", "cbr");
         venc.set_property_from_str("tune", "zerolatency");
-        venc.set_property_from_str("speed-preset", "veryfast");
+        // Only known nicks reach `set_property_from_str` (it panics on an unknown enum value).
+        let preset = if X264_PRESETS.contains(&cfg.x264_preset.as_str()) {
+            cfg.x264_preset.as_str()
+        } else {
+            default_x264_preset(&f)
+        };
+        tracing::info!(preset, format = %f, "program encoder x264 speed preset");
+        venc.set_property_from_str("speed-preset", preset);
         venc.set_property("key-int-max", key_int);
         venc.set_property("bframes", 0u32);
         venc.set_property("byte-stream", true);
@@ -305,8 +346,14 @@ impl ProgramPipeline {
         venc.set_property("vbv-buf-capacity", cfg.vbv_buf_ms.max(40));
         // NB: the x264enc `nal-hrd` element property overrides `option-string`, so HRD
         // must be set as a property (found by the quality gate, TR/H.264 Annex C).
-        venc.set_property_from_str("nal-hrd", "cbr");
-        venc.set_property("option-string", "scenecut=0");
+        // The property exists from GStreamer 1.24; older versions take it in `option-string`
+        // (`property()`/`set_property` on a missing property panics, see #36).
+        if venc.find_property("nal-hrd").is_some() {
+            venc.set_property_from_str("nal-hrd", "cbr");
+            venc.set_property("option-string", "scenecut=0");
+        } else {
+            venc.set_property("option-string", "scenecut=0:nal-hrd=cbr");
+        }
         venc.set_property("qp-min", cfg.qp_min.clamp(0, 51));
 
         let vparse = make("h264parse", "vparse")?;
@@ -867,6 +914,19 @@ fn sleep_unless(shared: &Shared, d: Duration) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn x264_preset_by_pixel_rate() {
+        let p = |s: &str| super::default_x264_preset(&s.parse().unwrap());
+        assert_eq!(p("1280x720@25"), "veryfast");
+        assert_eq!(p("1280x720@50"), "veryfast");
+        assert_eq!(p("1920x1080@25"), "veryfast");
+        assert_eq!(p("1920x1080@30"), "veryfast");
+        assert_eq!(p("1920x1080@29.97"), "veryfast");
+        assert_eq!(p("1920x1080@50"), "superfast");
+        assert_eq!(p("1920x1080@59.94"), "superfast");
+        assert_eq!(p("3840x2160@25"), "superfast");
+    }
+
     use super::*;
     use crate::format::AUDIO_CHUNK_SAMPLES;
 

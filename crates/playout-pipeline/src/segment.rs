@@ -490,7 +490,7 @@ pub fn open_clip_with(
     }
     gst::init().map_err(|e| derr(e.to_string()))?;
 
-    let vq = Arc::new(BoundedQueue::new(ctx.queues.video_frames));
+    let vq = Arc::new(BoundedQueue::new(ctx.queues.video_frames(&fmt)));
     let aq = Arc::new(BoundedQueue::new(ctx.queues.audio_buffers));
     let error = Arc::new(Mutex::new(None::<String>));
     let stop = Arc::new(AtomicBool::new(false));
@@ -604,7 +604,11 @@ pub fn open_clip_with(
     );
 
     // Pre-roll: wait for a little buffered data (same thresholds the engine uses).
-    let want_v = ctx.queues.video_frames.min(20).min(tl.frames() as usize);
+    let want_v = ctx
+        .queues
+        .video_frames(&fmt)
+        .min(20)
+        .min(tl.frames() as usize);
     let want_a = ctx
         .queues
         .audio_buffers
@@ -1482,7 +1486,7 @@ pub fn open_live_clip(
         uri: label.clone(),
         msg: e.to_string(),
     })?;
-    let vq = Arc::new(BoundedQueue::new(ctx.queues.video_frames));
+    let vq = Arc::new(BoundedQueue::new(ctx.queues.video_frames(&fmt)));
     let aq = Arc::new(BoundedQueue::new(ctx.queues.audio_buffers));
     let error = Arc::new(Mutex::new(None::<String>));
     let stop = Arc::new(AtomicBool::new(false));

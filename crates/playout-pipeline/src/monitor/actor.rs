@@ -30,9 +30,20 @@ use std::sync::Mutex;
 use std::time::Instant;
 
 /// appsrc depth. The engine emits slots up to `lead` (<= 500 ms) ahead of real time and `clocksync`
-/// holds them until due, so the queue must cover that lead (25 fps program: ~13 frames, 21 ms audio chunks: ~24).
-const VIDEO_MAX_BUFFERS: u64 = 16;
+/// holds them until due, so the queue must cover that lead. Video is bounded by time (issue #10: a
+/// fixed 16 frames covered 640 ms at 25 fps but only 320 ms at 50 fps, so a 50 fps program dropped
+/// monitor frames whenever the lead exceeded that); see [`video_max_buffers`].
+const VIDEO_MAX_TIME: Duration = Duration::from_millis(640);
+/// Audio chunks do not depend on the video format (21 ms chunks: ~24 cover the lead).
 const AUDIO_MAX_BUFFERS: u64 = 64;
+
+/// [`VIDEO_MAX_TIME`] in frames of the program format (25 fps: 16, 50 fps: 32), at least 2.
+pub(crate) fn video_max_buffers(f: &ProgramFormat) -> u64 {
+    let ns = VIDEO_MAX_TIME.as_nanos() as u64;
+    (ns.saturating_mul(u64::from(f.fps_num)))
+        .div_ceil(1_000_000_000 * u64::from(f.fps_den.max(1)))
+        .max(2)
+}
 /// A teardown whose tee pads were not released by a blocking probe this soon is forced.
 const DETACH_FORCE: Duration = Duration::from_millis(300);
 const TICK: Duration = Duration::from_millis(50);
@@ -435,6 +446,7 @@ impl Actor {
         let cfg = &self.sh.cfg;
         let f = &self.sh.format;
         let (w, h) = cfg.video_size;
+        let video_max_buffers = video_max_buffers(f);
         // drop-only: never above the program's rate.
         let (fn_, fd) = if (f.fps_num as u64) > (cfg.video_fps as u64) * (f.fps_den as u64) {
             (cfg.video_fps, 1)
@@ -444,7 +456,7 @@ impl Actor {
         let out_fps = (fn_ as f64 / fd.max(1) as f64).max(1.0);
         let keyint = ((out_fps * cfg.keyint_s.max(1) as f64).round() as u32).max(1);
         let desc = format!(
-            "appsrc name=vtap is-live=true format=time do-timestamp=false block=false max-buffers={VIDEO_MAX_BUFFERS} max-bytes=0 leaky-type=downstream \
+            "appsrc name=vtap is-live=true format=time do-timestamp=false block=false max-buffers={video_max_buffers} max-bytes=0 leaky-type=downstream \
              ! clocksync name=vsync ! videorate name=vrate drop-only=true ! videoscale name=vscale add-borders=true \
              ! capsfilter name=vcaps caps=video/x-raw,width={w},height={h},pixel-aspect-ratio=1/1,framerate={fn_}/{fd} \
              ! x264enc name=venc tune=zerolatency speed-preset=ultrafast bframes=0 key-int-max={keyint} bitrate={kbps} vbv-buf-capacity=1000 threads=2 \
@@ -528,7 +540,7 @@ impl Actor {
                 audio: atap,
                 clock: clock.upcast(),
                 base_time: base,
-                video_max_buffers: VIDEO_MAX_BUFFERS,
+                video_max_buffers,
                 audio_max_buffers: AUDIO_MAX_BUFFERS,
             });
         }
@@ -1204,4 +1216,16 @@ pub(crate) fn parse_pair(stats: &gst::StructureRef) -> Option<SelectedPair> {
         local_type: local,
         remote_type: remote,
     })
+}
+
+#[cfg(test)]
+mod queue_bound_tests {
+    #[test]
+    fn video_tap_bound_is_time() {
+        let f = |s: &str| s.parse::<crate::format::ProgramFormat>().unwrap();
+        assert_eq!(super::video_max_buffers(&f("1280x720@25")), 16);
+        assert_eq!(super::video_max_buffers(&f("1920x1080@50")), 32);
+        assert_eq!(super::video_max_buffers(&f("1920x1080@59.94")), 39);
+        assert_eq!(super::video_max_buffers(&f("320x180@1")), 2);
+    }
 }

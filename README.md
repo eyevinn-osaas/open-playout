@@ -202,7 +202,8 @@ Pass sensitive options as `{{secrets.NAME}}` references. The image publishes no 
 - Tested with GStreamer 1.26 (the image) and 1.28, libnice 0.1.24 and coturn 4.18. **Not yet validated with a real
   browser on a real network, nor with a range of real SRT receivers or downstream SCTE-35 consumers.**
 - Live flows: `head` lookup is verified against a mock gateway only. Thin read-gap margins in some SRT end-to-end scenarios.
-- Memory sizing of the block under real media load is an estimate (1024 MiB proposed).
+- Block sizing: `memory-mib` 2048; 720p25 holds real time on 1 vCPU, 1080p50 needs 2 vCPU (40 s runs with synthetic media;
+  other formats not measured, see [docs/BLOCK.md](docs/BLOCK.md#resources-per-format)).
 
 ## Testing
 
