@@ -150,3 +150,25 @@ jobs:
             target/smoke-image/*.json
             target/smoke-image/capture.probe
           if-no-files-found: ignore
+
+  # Issue #37 spike (docs/SPIKE-TTML.md) on the runtime image's distro GStreamer (Debian trixie, 1.26), which
+  # ubuntu-latest (1.24) and the dev boxes cannot prove. Not a PR check.
+  ttml-spike-trixie:
+    name: DVB-TTML mux spike on Debian trixie GStreamer
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    container: rust:1-trixie
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install GStreamer (trixie)
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev libgstreamer-plugins-bad1.0-dev \
+            gstreamer1.0-tools gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad \
+            gstreamer1.0-plugins-ugly gstreamer1.0-libav libsrt-openssl-dev libnice-dev pkg-config
+          gst-inspect-1.0 --version
+          # The spike skips when an element is missing; here that must fail instead.
+          for e in x264enc mpegtsmux avenc_aac appsink; do gst-inspect-1.0 "$e" > /dev/null; done
+      - run: cargo test --locked -p playout-pipeline --test spike_ttml -- --nocapture
