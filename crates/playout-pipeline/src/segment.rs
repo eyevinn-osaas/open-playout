@@ -1376,160 +1376,6 @@ fn link_branch(
     Ok(())
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn tl(fps: &str, anchor_ms: i64, in_ms: i64, out_ms: i64) -> Timeline {
-        let f: ProgramFormat = format!("1280x720@{fps}").parse().unwrap();
-        Timeline::new(
-            &f,
-            anchor_ms * 1_000_000,
-            in_ms * 1_000_000,
-            out_ms * 1_000_000,
-        )
-    }
-
-    #[test]
-    fn aligned_window_has_exact_frame_count() {
-        // 25 fps, anchor 10 s, in = anchor + 1 s, out = anchor + 3 s -> 50 frames.
-        let t = tl("25", 10_000, 11_000, 13_000);
-        assert_eq!(t.frames(), 50);
-        assert_eq!(t.frame_of(11_000 * 1_000_000), 0);
-        assert_eq!(t.frame_of(12_960 * 1_000_000), 49);
-        assert_eq!(t.frame_of(13_000 * 1_000_000), 50);
-        assert_eq!(t.frame_of(10_960 * 1_000_000), -1);
-        assert_eq!(t.samples(), 96_000);
-        assert_eq!(t.frames_before(12_000 * 1_000_000), 25);
-        assert_eq!(t.frames_before(20_000 * 1_000_000), 50);
-        assert_eq!(t.frames_before(0), 0);
-    }
-
-    #[test]
-    fn unaligned_window_counts_grid_frames_inside() {
-        // in = 1.010 s: first frame at 1.040 s, out = 2.000 s -> frames at 1.04 .. 1.96.
-        let t = tl("25", 0, 1_010, 2_000);
-        assert_eq!(t.frames(), 24);
-        assert_eq!(t.frame_of(1_040 * 1_000_000), 0);
-    }
-
-    #[test]
-    fn ntsc_grid_does_not_drift() {
-        // 30000 frames of 30000/1001 fps are exactly 1001 s.
-        let t = tl("30000/1001", 0, 0, 1_001_000);
-        assert_eq!(t.frames(), 30_000);
-        // 1 ns jitter in the timestamp does not move the frame.
-        let ts = 1_001_000_000_000i64 / 30_000 * 7_001 + 1;
-        assert_eq!(t.frame_of(ts), 7_001);
-    }
-
-    #[test]
-    fn pts_unwrap_and_alignment_around_2_pow_33() {
-        let mut u = PtsUnwrap::default();
-        let w = 1i64 << 33;
-        assert_eq!(u.push(w - 10), w - 10);
-        assert_eq!(u.push(5), w + 5); // forward wrap
-        assert_eq!(u.push(w - 3), w - 3); // B-frame reordered back across the wrap
-        assert_eq!(u.push(8), w + 8);
-        // An object after the wrap, flow still before: shifted by one wrap.
-        let exp = PTS_WRAP_NS + 2_000_000_000;
-        assert_eq!(align_pts_to_expected(2_000_000_000, exp), exp);
-        // Already aligned, or not on the flow timeline at all: untouched.
-        assert_eq!(align_pts_to_expected(exp, exp), exp);
-        assert_eq!(
-            align_pts_to_expected(1_400_000_000, 1_700_000_000_000_000_000),
-            1_400_000_000
-        );
-        assert_eq!(
-            align_pts_to_expected(3_000_000_000, 1_000_000_000),
-            3_000_000_000
-        );
-    }
-
-    fn mseg(start: i64, ts_offset: i64, range: Option<(i64, i64)>) -> MediaSegment {
-        MediaSegment {
-            object_id: "o".into(),
-            urls: vec![],
-            start_ns: start,
-            end_ns: start + 2 * S,
-            ts_offset_ns: ts_offset,
-            object_range_ns: range,
-        }
-    }
-
-    const S: i64 = 1_000_000_000;
-
-    #[test]
-    fn ts_offset_is_derived_only_when_missing_and_far_off() {
-        let pts = |v: Option<i64>, a: Option<i64>| TsPts {
-            video_min: v,
-            audio_min: a,
-        };
-        let flow = 19_216 * S;
-        // Recorder PTS base far from the flow position, ts_offset missing: derived from video.
-        let raw = pts(Some(3_670 * S), Some(3_670 * S - 20_000_000));
-        assert_eq!(
-            effective_ts_offset(&mseg(flow, 0, None), raw),
-            flow - 3_670 * S
-        );
-        // Audio only.
-        let raw_a = pts(None, Some(3_670 * S));
-        assert_eq!(
-            effective_ts_offset(&mseg(flow, 0, None), raw_a),
-            flow - 3_670 * S
-        );
-        // Explicit non-zero ts_offset is never overridden.
-        assert_eq!(effective_ts_offset(&mseg(flow, 7, None), raw), 7);
-        // An object range keeps today's behaviour.
-        assert_eq!(effective_ts_offset(&mseg(flow, 0, Some((0, S))), raw), 0);
-        // Within tolerance (segment duration, >= 1 s): as today.
-        let near = pts(Some(flow + 1_500_000_000), None);
-        assert_eq!(effective_ts_offset(&mseg(flow, 0, None), near), 0);
-        let far = pts(Some(flow - 2_500_000_000), None);
-        assert_eq!(
-            effective_ts_offset(&mseg(flow, 0, None), far),
-            2_500_000_000
-        );
-        // No PTS found at all.
-        assert_eq!(
-            effective_ts_offset(&mseg(flow, 0, None), pts(None, None)),
-            0
-        );
-        // After the wrap alignment the PTS is on the flow timeline: nothing derived.
-        let flow_w = PTS_WRAP_NS + 2 * S;
-        let aligned = align_pts_to_expected(2 * S, flow_w);
-        assert_eq!(
-            effective_ts_offset(&mseg(flow_w, 0, None), pts(Some(aligned), None)),
-            0
-        );
-    }
-
-    #[test]
-    fn undelivered_reason_names_the_timestamps() {
-        assert_eq!(
-            undelivered_reason(Some(S), 2 * S, 0, (0, 0)),
-            "no decodable media in segment"
-        );
-        let r = undelivered_reason(Some(3_670 * S), 19_216 * S, -5 * S / 2, (50, 96_000));
-        assert!(
-            r.starts_with("decoded media lies outside the clip window"),
-            "{r}"
-        );
-        assert!(r.contains("first PTS 3670.000s"), "{r}");
-        assert!(r.contains("flow start 19216.000s"), "{r}");
-        assert!(r.contains("ts_offset -2.500s"), "{r}");
-        assert!(r.contains("50 video frames, 96000 audio samples"), "{r}");
-        assert!(undelivered_reason(None, 0, 0, (0, 1)).contains("first PTS unknown"));
-    }
-
-    #[test]
-    fn rounding_tolerance_keeps_boundary_frame() {
-        // Frame timestamp 0.5 ms early (90 kHz rounding) still belongs to the window.
-        let t = tl("25", 0, 40, 120);
-        assert_eq!(t.frames(), 2);
-    }
-}
-
 // ---------------------------------------------------------------------------------
 // Live clips (M3b)
 // ---------------------------------------------------------------------------------
@@ -1887,4 +1733,158 @@ fn live_loop(
         ctl.first_segment_done.store(true, Ordering::Release);
     }
     // The queues are left open: when nothing more comes the engine fills until the scheduler cuts.
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tl(fps: &str, anchor_ms: i64, in_ms: i64, out_ms: i64) -> Timeline {
+        let f: ProgramFormat = format!("1280x720@{fps}").parse().unwrap();
+        Timeline::new(
+            &f,
+            anchor_ms * 1_000_000,
+            in_ms * 1_000_000,
+            out_ms * 1_000_000,
+        )
+    }
+
+    #[test]
+    fn aligned_window_has_exact_frame_count() {
+        // 25 fps, anchor 10 s, in = anchor + 1 s, out = anchor + 3 s -> 50 frames.
+        let t = tl("25", 10_000, 11_000, 13_000);
+        assert_eq!(t.frames(), 50);
+        assert_eq!(t.frame_of(11_000 * 1_000_000), 0);
+        assert_eq!(t.frame_of(12_960 * 1_000_000), 49);
+        assert_eq!(t.frame_of(13_000 * 1_000_000), 50);
+        assert_eq!(t.frame_of(10_960 * 1_000_000), -1);
+        assert_eq!(t.samples(), 96_000);
+        assert_eq!(t.frames_before(12_000 * 1_000_000), 25);
+        assert_eq!(t.frames_before(20_000 * 1_000_000), 50);
+        assert_eq!(t.frames_before(0), 0);
+    }
+
+    #[test]
+    fn unaligned_window_counts_grid_frames_inside() {
+        // in = 1.010 s: first frame at 1.040 s, out = 2.000 s -> frames at 1.04 .. 1.96.
+        let t = tl("25", 0, 1_010, 2_000);
+        assert_eq!(t.frames(), 24);
+        assert_eq!(t.frame_of(1_040 * 1_000_000), 0);
+    }
+
+    #[test]
+    fn ntsc_grid_does_not_drift() {
+        // 30000 frames of 30000/1001 fps are exactly 1001 s.
+        let t = tl("30000/1001", 0, 0, 1_001_000);
+        assert_eq!(t.frames(), 30_000);
+        // 1 ns jitter in the timestamp does not move the frame.
+        let ts = 1_001_000_000_000i64 / 30_000 * 7_001 + 1;
+        assert_eq!(t.frame_of(ts), 7_001);
+    }
+
+    #[test]
+    fn pts_unwrap_and_alignment_around_2_pow_33() {
+        let mut u = PtsUnwrap::default();
+        let w = 1i64 << 33;
+        assert_eq!(u.push(w - 10), w - 10);
+        assert_eq!(u.push(5), w + 5); // forward wrap
+        assert_eq!(u.push(w - 3), w - 3); // B-frame reordered back across the wrap
+        assert_eq!(u.push(8), w + 8);
+        // An object after the wrap, flow still before: shifted by one wrap.
+        let exp = PTS_WRAP_NS + 2_000_000_000;
+        assert_eq!(align_pts_to_expected(2_000_000_000, exp), exp);
+        // Already aligned, or not on the flow timeline at all: untouched.
+        assert_eq!(align_pts_to_expected(exp, exp), exp);
+        assert_eq!(
+            align_pts_to_expected(1_400_000_000, 1_700_000_000_000_000_000),
+            1_400_000_000
+        );
+        assert_eq!(
+            align_pts_to_expected(3_000_000_000, 1_000_000_000),
+            3_000_000_000
+        );
+    }
+
+    fn mseg(start: i64, ts_offset: i64, range: Option<(i64, i64)>) -> MediaSegment {
+        MediaSegment {
+            object_id: "o".into(),
+            urls: vec![],
+            start_ns: start,
+            end_ns: start + 2 * S,
+            ts_offset_ns: ts_offset,
+            object_range_ns: range,
+        }
+    }
+
+    const S: i64 = 1_000_000_000;
+
+    #[test]
+    fn ts_offset_is_derived_only_when_missing_and_far_off() {
+        let pts = |v: Option<i64>, a: Option<i64>| TsPts {
+            video_min: v,
+            audio_min: a,
+        };
+        let flow = 19_216 * S;
+        // Recorder PTS base far from the flow position, ts_offset missing: derived from video.
+        let raw = pts(Some(3_670 * S), Some(3_670 * S - 20_000_000));
+        assert_eq!(
+            effective_ts_offset(&mseg(flow, 0, None), raw),
+            flow - 3_670 * S
+        );
+        // Audio only.
+        let raw_a = pts(None, Some(3_670 * S));
+        assert_eq!(
+            effective_ts_offset(&mseg(flow, 0, None), raw_a),
+            flow - 3_670 * S
+        );
+        // Explicit non-zero ts_offset is never overridden.
+        assert_eq!(effective_ts_offset(&mseg(flow, 7, None), raw), 7);
+        // An object range keeps today's behaviour.
+        assert_eq!(effective_ts_offset(&mseg(flow, 0, Some((0, S))), raw), 0);
+        // Within tolerance (segment duration, >= 1 s): as today.
+        let near = pts(Some(flow + 1_500_000_000), None);
+        assert_eq!(effective_ts_offset(&mseg(flow, 0, None), near), 0);
+        let far = pts(Some(flow - 2_500_000_000), None);
+        assert_eq!(
+            effective_ts_offset(&mseg(flow, 0, None), far),
+            2_500_000_000
+        );
+        // No PTS found at all.
+        assert_eq!(
+            effective_ts_offset(&mseg(flow, 0, None), pts(None, None)),
+            0
+        );
+        // After the wrap alignment the PTS is on the flow timeline: nothing derived.
+        let flow_w = PTS_WRAP_NS + 2 * S;
+        let aligned = align_pts_to_expected(2 * S, flow_w);
+        assert_eq!(
+            effective_ts_offset(&mseg(flow_w, 0, None), pts(Some(aligned), None)),
+            0
+        );
+    }
+
+    #[test]
+    fn undelivered_reason_names_the_timestamps() {
+        assert_eq!(
+            undelivered_reason(Some(S), 2 * S, 0, (0, 0)),
+            "no decodable media in segment"
+        );
+        let r = undelivered_reason(Some(3_670 * S), 19_216 * S, -5 * S / 2, (50, 96_000));
+        assert!(
+            r.starts_with("decoded media lies outside the clip window"),
+            "{r}"
+        );
+        assert!(r.contains("first PTS 3670.000s"), "{r}");
+        assert!(r.contains("flow start 19216.000s"), "{r}");
+        assert!(r.contains("ts_offset -2.500s"), "{r}");
+        assert!(r.contains("50 video frames, 96000 audio samples"), "{r}");
+        assert!(undelivered_reason(None, 0, 0, (0, 1)).contains("first PTS unknown"));
+    }
+
+    #[test]
+    fn rounding_tolerance_keeps_boundary_frame() {
+        // Frame timestamp 0.5 ms early (90 kHz rounding) still belongs to the window.
+        let t = tl("25", 0, 40, 120);
+        assert_eq!(t.frames(), 2);
+    }
 }

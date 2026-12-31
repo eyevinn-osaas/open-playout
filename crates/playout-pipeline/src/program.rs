@@ -132,6 +132,8 @@ pub struct ProgramPipeline {
     pipeline: gst::Pipeline,
     video: gst_app::AppSrc,
     audio: gst_app::AppSrc,
+    video_count: InputCounter,
+    audio_count: InputCounter,
     venc: gst::Element,
     /// Video sink pad of the muxer: SCTE-35 sections are sent here so they are ordered with the video.
     vmux_pad: Option<gst::Pad>,
@@ -154,11 +156,101 @@ pub struct ProgramPipeline {
 /// queued buffers are dropped (`leaky-type=downstream`) instead of the queue growing.
 pub const INPUT_MAX_TIME: gst::ClockTime = gst::ClockTime::from_seconds(1);
 
-/// Buffers dropped at the program inputs since the pipeline was built (appsrc `dropped`).
+/// Buffers dropped at the program inputs since the pipeline was built (see [`InputCounter`]).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct InputDrops {
     pub video_frames: u64,
     pub audio_chunks: u64,
+}
+
+/// Reads a `u64` property if the object has one by that name and type, `None` otherwise.
+///
+/// `ObjectExt::property` panics on a missing property; use this for properties that are not
+/// present on every supported GStreamer version (the runtime image ships 1.26, the code
+/// supports >= 1.20, local development uses 1.28).
+pub(crate) fn u64_property(obj: &impl IsA<gst::glib::Object>, name: &str) -> Option<u64> {
+    let pspec = obj.find_property(name)?;
+    if pspec.value_type() != u64::static_type() {
+        return None;
+    }
+    obj.property_value(name).get::<u64>().ok()
+}
+
+/// Counts buffers into and out of one program input `appsrc` and reports how many it dropped.
+///
+/// appsrc only has a `dropped` property from GStreamer 1.28; 1.26 (the runtime image) has none
+/// and no signal for its `leaky-type=downstream` drops. There the count is derived from our
+/// own bookkeeping: `pushed - current-level-buffers - out - 1`, where `out` is counted by a
+/// pad probe on the appsrc src pad. The reads are ordered so that races only make the estimate
+/// smaller, and the `- 1` covers the one buffer that can be between the queue and the probe,
+/// so it never over-counts; it is a lower bound at most one buffer short, and it is kept
+/// monotonic. Buffers discarded when the pipeline is reset (output restart) count as dropped,
+/// which they are. Without `current-level-buffers` (< 1.20) it reports 0.
+struct InputCounter {
+    src: gst_app::AppSrc,
+    /// appsrc has a native `dropped` counter (GStreamer >= 1.28); checked once at construction.
+    native: bool,
+    /// Buffers accepted by `push_buffer`.
+    pushed: AtomicU64,
+    /// Buffers that left the appsrc (counted on its src pad).
+    out: Arc<AtomicU64>,
+    /// Largest estimate reported so far (fallback path only).
+    reported: AtomicU64,
+}
+
+impl InputCounter {
+    fn new(src: &gst_app::AppSrc, allow_native: bool) -> Self {
+        let out = Arc::new(AtomicU64::new(0));
+        if let Some(pad) = src.static_pad("src") {
+            let o = out.clone();
+            let _ = pad.add_probe(
+                gst::PadProbeType::BUFFER | gst::PadProbeType::BUFFER_LIST,
+                move |_, info| {
+                    let n = match &info.data {
+                        Some(gst::PadProbeData::BufferList(l)) => l.len() as u64,
+                        _ => 1,
+                    };
+                    o.fetch_add(n, Ordering::Relaxed);
+                    gst::PadProbeReturn::Ok
+                },
+            );
+        }
+        let native = allow_native && u64_property(src, "dropped").is_some();
+        Self {
+            src: src.clone(),
+            native,
+            pushed: AtomicU64::new(0),
+            out,
+            reported: AtomicU64::new(0),
+        }
+    }
+
+    fn push(&self, buf: gst::Buffer) -> Result<(), gst::FlowError> {
+        let r = self.src.push_buffer(buf).map(|_| ());
+        if r.is_ok() {
+            self.pushed.fetch_add(1, Ordering::SeqCst);
+        }
+        r
+    }
+
+    fn out(&self) -> u64 {
+        self.out.load(Ordering::SeqCst)
+    }
+
+    fn dropped(&self) -> u64 {
+        if self.native {
+            return u64_property(&self.src, "dropped").unwrap_or(0);
+        }
+        // Order matters: a buffer moving on between two reads is counted twice (never missed),
+        // so the estimate can only come out low.
+        let pushed = self.pushed.load(Ordering::SeqCst);
+        let Some(level) = u64_property(&self.src, "current-level-buffers") else {
+            return 0;
+        };
+        let out = self.out();
+        let est = pushed.saturating_sub(level.saturating_add(out).saturating_add(1));
+        self.reported.fetch_max(est, Ordering::SeqCst).max(est)
+    }
 }
 
 fn make(factory: &str, name: &str) -> Result<gst::Element> {
@@ -195,6 +287,8 @@ impl ProgramPipeline {
         };
         let video = mk_appsrc("vsrc", f.video_caps())?;
         let audio = mk_appsrc("asrc", f.audio_caps())?;
+        let video_count = InputCounter::new(&video, true);
+        let audio_count = InputCounter::new(&audio, true);
 
         let key_int = (f.fps_num * cfg.gop_seconds / f.fps_den).max(1);
         let venc = make("x264enc", "venc")?;
@@ -417,6 +511,8 @@ impl ProgramPipeline {
             pipeline,
             video,
             audio,
+            video_count,
+            audio_count,
             venc: venc.clone(),
             vmux_pad,
             scte_pid: cfg.scte35.map(|c| c.pid),
@@ -501,7 +597,7 @@ impl ProgramPipeline {
     pub fn push_video(&self, buf: gst::Buffer) -> Result<(), gst::FlowError> {
         // The tap gets a ref-counted copy after the program push; it is non-blocking and infallible (M4 D2).
         let tap_copy = buf.clone();
-        let r = self.video.push_buffer(buf).map(|_| ());
+        let r = self.video_count.push(buf);
         if r.is_ok() {
             self.monitor_tap.offer_video(&tap_copy);
         }
@@ -556,7 +652,7 @@ impl ProgramPipeline {
     /// Pushes program audio. The monitor gets its copy after the normalizer (pad probe on
     /// the `volume` src pad, ADR 0002 §6), not here.
     pub fn push_audio(&self, buf: gst::Buffer) -> Result<(), gst::FlowError> {
-        self.audio.push_buffer(buf).map(|_| ())
+        self.audio_count.push(buf)
     }
 
     /// Live loudness control (ADR 0002); always valid, off by default.
@@ -572,14 +668,16 @@ impl ProgramPipeline {
     /// Queued duration in the video appsrc, i.e. how far the encoder is behind what the engine
     /// has pushed. Bounded by [`INPUT_MAX_TIME`].
     pub fn video_backlog_time(&self) -> gst::ClockTime {
-        gst::ClockTime::from_nseconds(self.video.property::<u64>("current-level-time"))
+        gst::ClockTime::from_nseconds(u64_property(&self.video, "current-level-time").unwrap_or(0))
     }
 
     /// Buffers the input appsrcs dropped because their queue was full (encoder behind real time).
+    /// Never panics: on GStreamer < 1.28 (no appsrc `dropped`) this is our own lower-bound
+    /// estimate, see [`InputCounter`].
     pub fn input_drops(&self) -> InputDrops {
         InputDrops {
-            video_frames: self.video.property::<u64>("dropped"),
-            audio_chunks: self.audio.property::<u64>("dropped"),
+            video_frames: self.video_count.dropped(),
+            audio_chunks: self.audio_count.dropped(),
         }
     }
 
@@ -772,6 +870,85 @@ mod tests {
     use super::*;
     use crate::format::AUDIO_CHUNK_SAMPLES;
 
+    /// Issue #36: a missing or differently typed property is `None`, never a panic.
+    #[test]
+    fn u64_property_is_none_when_absent_or_mistyped() {
+        gst::init().unwrap();
+        let identity = gst::ElementFactory::make("identity").build().unwrap();
+        assert_eq!(u64_property(&identity, "dropped"), None);
+        assert_eq!(u64_property(&identity, "no-such-property"), None);
+        // `name` exists but is a string.
+        assert_eq!(u64_property(&identity, "name"), None);
+        let q = gst::ElementFactory::make("queue").build().unwrap();
+        assert_eq!(u64_property(&q, "max-size-time"), Some(1_000_000_000));
+    }
+
+    /// Issue #36: drops are counted without appsrc's `dropped` (GStreamer < 1.28). The native
+    /// counter is disabled here so the fallback runs on every GStreamer version; where the
+    /// native one exists, the fallback must not exceed it.
+    #[test]
+    fn appsrc_drops_are_counted_without_native_property() {
+        gst::init().unwrap();
+        let pipeline = gst::Pipeline::new();
+        let src = gst::ElementFactory::make("appsrc")
+            .build()
+            .unwrap()
+            .downcast::<gst_app::AppSrc>()
+            .unwrap();
+        src.set_caps(Some(&gst::Caps::new_empty_simple("application/x-test")));
+        src.set_format(gst::Format::Time);
+        src.set_is_live(true);
+        src.set_block(false);
+        src.set_property("max-buffers", 5u64);
+        src.set_property("max-bytes", 0u64);
+        src.set_property("max-time", 0u64);
+        src.set_property_from_str("leaky-type", "downstream");
+        let sink = gst::ElementFactory::make("fakesink")
+            .property("sync", false)
+            .property("async", false)
+            .build()
+            .unwrap();
+        pipeline.add_many([src.upcast_ref(), &sink]).unwrap();
+        src.link(&sink).unwrap();
+
+        let fallback = InputCounter::new(&src, false);
+        assert!(!fallback.native);
+        assert_eq!(fallback.dropped(), 0);
+
+        // Slow consumer: 20 ms per buffer.
+        src.static_pad("src")
+            .unwrap()
+            .add_probe(gst::PadProbeType::BUFFER, |_, _| {
+                std::thread::sleep(Duration::from_millis(20));
+                gst::PadProbeReturn::Ok
+            })
+            .unwrap();
+        pipeline.set_state(gst::State::Playing).unwrap();
+
+        const N: u64 = 60;
+        for i in 0..N {
+            let mut b = gst::Buffer::with_size(16).unwrap();
+            b.get_mut()
+                .unwrap()
+                .set_pts(gst::ClockTime::from_mseconds(i * 10));
+            fallback.push(b).expect("push accepted");
+        }
+        let est = fallback.dropped();
+        let out = fallback.out();
+        eprintln!("pushed {N}, out {out}, estimated dropped {est}");
+        // Queue holds 5, a few left during the burst: the rest were dropped.
+        assert!(est >= 30, "drops not counted: {est}");
+        // Whatever is still queued leaves later, so dropped + out stays below pushed.
+        assert!(est + out < N, "over-counted: {est}");
+        if let Some(native) = u64_property(&src, "dropped") {
+            assert!(est <= native, "estimate {est} > native {native}");
+        }
+        // Monotonic while the queue drains.
+        std::thread::sleep(Duration::from_millis(200));
+        assert!(fallback.dropped() >= est);
+        pipeline.set_state(gst::State::Null).unwrap();
+    }
+
     /// ADR 0002: the meter and gain sit between `asrc` and `aconv`, off by default.
     #[test]
     fn loudness_chain_is_wired_and_off_by_default() {
@@ -883,9 +1060,9 @@ mod tests {
 
         // Consumer recovers: frames flow again and the pipeline is still up.
         vpad.remove_probe(probe);
-        let out_before = p.video.property::<u64>("out");
+        let out_before = p.video_count.out();
         let (max_backlog, _) = push_for(&p, 1);
-        let out_after = p.video.property::<u64>("out");
+        let out_after = p.video_count.out();
         eprintln!("recovered: backlog {max_backlog}, out {out_before} -> {out_after}");
         assert!(
             out_after > out_before + 25,

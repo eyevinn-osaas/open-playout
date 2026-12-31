@@ -354,7 +354,17 @@ impl Playout {
         let thread = std::thread::Builder::new()
             .name("playout-engine".into())
             .spawn(move || {
-                engine.run();
+                // A panic in the engine must not vanish silently with the thread (issue #36):
+                // log it and put it in the status; the rest of the exit path is unchanged.
+                let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| engine.run()));
+                if let Err(e) = r {
+                    let msg = format!("playout engine panicked: {}", panic_message(e.as_ref()));
+                    tracing::error!("{msg}");
+                    engine.status.update(|s| {
+                        s.state = PlayState::Stopped;
+                        s.last_error = Some(msg);
+                    });
+                }
                 if park_on_stop {
                     // Never returns: the process is ended by its owner (see `park_on_stop`).
                     loop {
@@ -488,6 +498,9 @@ struct Engine {
     input_drops_seen: InputDrops,
     /// Total input drops (video + audio) at the last "behind real time" warning.
     drops_at_last_warn: u64,
+    /// The input backlog/drop sampling panicked once and is switched off (issue #36): it is
+    /// diagnostics only and must never take the engine, and with it the output, down.
+    input_stats_disabled: bool,
     /// When the engine was created (idle-start grace in commanded mode).
     born: Instant,
     black: gst::Buffer,
@@ -599,6 +612,7 @@ impl Engine {
             last_backlog_warn: None,
             input_drops_seen: InputDrops::default(),
             drops_at_last_warn: 0,
+            input_stats_disabled: false,
             born: Instant::now(),
             cm: None,
         }
@@ -1366,7 +1380,20 @@ impl Engine {
             tracing::warn!("program timeline fell behind the clock; resynchronising");
             self.init_cursors(now);
         }
-        self.check_input_backlog();
+        if !self.input_stats_disabled {
+            let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                self.check_input_backlog()
+            }));
+            if let Err(e) = r {
+                self.input_stats_disabled = true;
+                let msg = format!(
+                    "input backlog/drop sampling panicked ({}); disabled, output continues",
+                    panic_message(e.as_ref())
+                );
+                tracing::error!("{msg}");
+                self.status.update(|s| s.last_error = Some(msg));
+            }
+        }
 
         self.check_ready();
         while self.fmt.video_pts(self.v_n) <= horizon {
@@ -1723,4 +1750,12 @@ impl Engine {
         self.a_samples += AUDIO_CHUNK_SAMPLES;
         true
     }
+}
+
+/// Text of a caught panic payload (`&str` or `String`, as `panic!` produces).
+fn panic_message(p: &(dyn std::any::Any + Send)) -> String {
+    p.downcast_ref::<&str>()
+        .map(|s| s.to_string())
+        .or_else(|| p.downcast_ref::<String>().cloned())
+        .unwrap_or_else(|| "unknown panic payload".into())
 }
