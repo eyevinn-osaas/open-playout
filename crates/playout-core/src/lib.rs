@@ -81,7 +81,7 @@ pub enum PlaylistError {
     NilFlowId {
         /// Item id.
         item: String,
-        /// `flow_id` or `audio_flows[i]`.
+        /// `flow_id`, `audio_flows[i]` or `subtitle_flows[k].flow_id`.
         field: String,
     },
     /// The same flow id appears twice in one item (video and audio, or audio repeated).
@@ -116,6 +116,29 @@ pub enum PlaylistError {
         /// What is wrong.
         reason: String,
     },
+    /// A subtitle flow entry is invalid (bad `lang` or a repeated `lang`).
+    #[error("item {item:?}: subtitle_flows[{index}]: {reason}")]
+    InvalidSubtitleFlow {
+        /// Item id.
+        item: String,
+        /// Index in the item's `subtitle_flows` list.
+        index: usize,
+        /// What is wrong.
+        reason: String,
+    },
+}
+
+/// A DVB-TTML subtitle flow (ETSI EN 303 560) for one language, see issue #37.
+///
+/// Both fields are required. Subtitles are best effort: a missing or broken subtitle flow
+/// never affects video or audio.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
+pub struct SubtitleFlow {
+    /// TAMS flow id of the TTML data flow.
+    pub flow_id: Uuid,
+    /// ISO 639-2 code, 3 lowercase ASCII letters (TTML_subtitling_descriptor
+    /// ISO_639_language_code).
+    pub lang: String,
 }
 
 /// Reference to media in a TAMS store (Time-addressable Media Store).
@@ -128,6 +151,10 @@ pub struct TamsRef {
     pub flow_id: Uuid,
     #[serde(default)]
     pub audio_flows: Vec<Uuid>,
+    /// DVB-TTML subtitle flows, one per language (issue #37). Accepted and validated; not
+    /// emitted in the output yet. Omitted from serialisation when empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub subtitle_flows: Vec<SubtitleFlow>,
     /// TAMS timerange string, e.g. "[0:0_10:0)". Validated in playout-core via
     /// [`timerange`]; fully resolved against the store in tams-client.
     ///

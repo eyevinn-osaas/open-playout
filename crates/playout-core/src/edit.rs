@@ -448,4 +448,47 @@ mod tests {
         assert_eq!((n.id.as_str(), n.revision, n.loop_playlist), ("p", 4, true));
         assert_eq!(ids(&n), ["A", "B", "Q"]);
     }
+
+    #[test]
+    fn subtitle_flows_validated_and_frozen() {
+        let p = pl(&["A", "B", "C"]);
+        let sub = |lang: &str| crate::SubtitleFlow {
+            flow_id: uuid::Uuid::from_u128(9),
+            lang: lang.into(),
+        };
+        // Invalid lang on an editable item -> Invalid.
+        let mut bad = item("C");
+        bad.tams.subtitle_flows = vec![sub("SV")];
+        let op = EditOp::ReplaceItem {
+            item_id: "C".into(),
+            item: bad,
+        };
+        assert!(matches!(
+            apply(&p, &req(None, false, op), &view(&p)),
+            Err(EditRejection::Invalid { message }) if message.contains("subtitle_flows[0]")
+        ));
+        // Valid subtitle_flows on an editable item is accepted.
+        let mut good = item("C");
+        good.tams.subtitle_flows = vec![sub("swe")];
+        let op = EditOp::ReplaceItem {
+            item_id: "C".into(),
+            item: good.clone(),
+        };
+        let n = apply(&p, &req(None, false, op), &view(&p)).unwrap();
+        assert_eq!(n.items[2].tams.subtitle_flows, good.tams.subtitle_flows);
+        // Changing subtitle_flows on a frozen item needs a take.
+        let mut b = item("B");
+        b.tams.subtitle_flows = vec![sub("swe")];
+        let op = EditOp::ReplaceItem {
+            item_id: "B".into(),
+            item: b,
+        };
+        let Err(EditRejection::TouchesFrozenItems { item_ids, .. }) =
+            apply(&p, &req(None, false, op.clone()), &view(&p))
+        else {
+            panic!("expected TouchesFrozenItems")
+        };
+        assert_eq!(item_ids, ["B"]);
+        assert!(apply(&p, &req(None, true, op), &view(&p)).is_ok());
+    }
 }

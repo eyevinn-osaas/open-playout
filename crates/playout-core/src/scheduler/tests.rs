@@ -13,6 +13,7 @@ fn item(id: &str, secs: i64) -> PlaylistItem {
             store: "http://localhost:1".into(),
             flow_id: Uuid::from_u128(1),
             audio_flows: vec![],
+            subtitle_flows: vec![],
             timerange: format!("[0:0_{secs}:0)"),
             live_edge: false,
         },

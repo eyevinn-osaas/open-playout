@@ -586,6 +586,7 @@ mod tests {
                 store: "http://x".into(),
                 flow_id: Uuid::from_u128(1),
                 audio_flows: vec![],
+                subtitle_flows: vec![],
                 timerange: "[0:0_10:0)".into(),
                 live_edge: false,
             },

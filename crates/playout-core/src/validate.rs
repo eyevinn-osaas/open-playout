@@ -134,6 +134,10 @@ pub(crate) fn validate_playlist(p: &Playlist) -> Result<(), PlaylistError> {
         for (k, a) in it.tams.audio_flows.iter().enumerate() {
             add(format!("audio_flows[{k}]"), *a)?;
         }
+        for (k, sf) in it.tams.subtitle_flows.iter().enumerate() {
+            add(format!("subtitle_flows[{k}].flow_id"), sf.flow_id)?;
+        }
+        check_subtitle_langs(it)?;
 
         for (k, cue) in it.scte35.iter().enumerate() {
             cue.check(dur).map_err(|reason| PlaylistError::InvalidCue {
@@ -146,10 +150,40 @@ pub(crate) fn validate_playlist(p: &Playlist) -> Result<(), PlaylistError> {
     Ok(())
 }
 
+/// `lang` of each subtitle flow must be an ISO 639-2 code (3 lowercase ASCII letters; format
+/// only, no code list) and unique within the item: without a purpose field a receiver cannot
+/// tell two entries with the same language apart.
+fn check_subtitle_langs(it: &PlaylistItem) -> Result<(), PlaylistError> {
+    let err = |index: usize, reason: String| PlaylistError::InvalidSubtitleFlow {
+        item: it.id.clone(),
+        index,
+        reason,
+    };
+    for (k, sf) in it.tams.subtitle_flows.iter().enumerate() {
+        let lang = sf.lang.as_str();
+        if lang.len() != 3 || !lang.bytes().all(|b| b.is_ascii_lowercase()) {
+            return Err(err(
+                k,
+                format!("lang {lang:?} must be an ISO 639-2 code of 3 lowercase ASCII letters"),
+            ));
+        }
+        if let Some(first) = it.tams.subtitle_flows[..k]
+            .iter()
+            .position(|o| o.lang == sf.lang)
+        {
+            return Err(err(
+                k,
+                format!("lang {lang:?} already used by subtitle_flows[{first}]"),
+            ));
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{CueAnchor, Scte35Cue, TamsRef};
+    use crate::{CueAnchor, Scte35Cue, SubtitleFlow, TamsRef};
 
     fn item(id: &str, tr: &str) -> PlaylistItem {
         PlaylistItem {
@@ -160,6 +194,7 @@ mod tests {
                 store: "https://tams.example.com".into(),
                 flow_id: Uuid::from_u128(1),
                 audio_flows: vec![],
+                subtitle_flows: vec![],
                 timerange: tr.into(),
                 live_edge: false,
             },
@@ -275,5 +310,115 @@ mod tests {
             pl(vec![it]).validate(),
             Err(PlaylistError::InvalidCue { cue_index: 0, .. })
         ));
+    }
+
+    fn sub(id: u128, lang: &str) -> SubtitleFlow {
+        SubtitleFlow {
+            flow_id: Uuid::from_u128(id),
+            lang: lang.into(),
+        }
+    }
+
+    #[test]
+    fn subtitle_flow_ids() {
+        let mut it = item("a", "[0:0_1:0)");
+        it.tams.subtitle_flows = vec![sub(0, "swe")];
+        match pl(vec![it]).validate() {
+            Err(PlaylistError::NilFlowId { field, .. }) => {
+                assert_eq!(field, "subtitle_flows[0].flow_id")
+            }
+            other => panic!("unexpected {other:?}"),
+        }
+        // Same id as the video flow.
+        let mut it = item("a", "[0:0_1:0)");
+        it.tams.subtitle_flows = vec![sub(1, "swe")];
+        assert!(matches!(
+            pl(vec![it]).validate(),
+            Err(PlaylistError::DuplicateFlow { flow, .. }) if flow == Uuid::from_u128(1)
+        ));
+        // Same id as an audio flow.
+        let mut it = item("a", "[0:0_1:0)");
+        it.tams.audio_flows = vec![Uuid::from_u128(2)];
+        it.tams.subtitle_flows = vec![sub(2, "swe")];
+        assert!(matches!(
+            pl(vec![it]).validate(),
+            Err(PlaylistError::DuplicateFlow { flow, .. }) if flow == Uuid::from_u128(2)
+        ));
+        // Repeated within subtitle_flows.
+        let mut it = item("a", "[0:0_1:0)");
+        it.tams.subtitle_flows = vec![sub(3, "swe"), sub(3, "eng")];
+        assert!(matches!(
+            pl(vec![it]).validate(),
+            Err(PlaylistError::DuplicateFlow { flow, .. }) if flow == Uuid::from_u128(3)
+        ));
+    }
+
+    #[test]
+    fn subtitle_flow_langs() {
+        for (lang, ok) in [
+            ("swe", true),
+            ("und", true),
+            ("sv", false),
+            ("SWE", false),
+            ("sw1", false),
+            ("swed", false),
+            ("", false),
+            ("åäö", false),
+        ] {
+            let mut it = item("a", "[0:0_1:0)");
+            it.tams.subtitle_flows = vec![sub(2, lang)];
+            let r = pl(vec![it]).validate();
+            if ok {
+                assert!(r.is_ok(), "{lang:?}: {r:?}");
+            } else {
+                assert!(
+                    matches!(r, Err(PlaylistError::InvalidSubtitleFlow { index: 0, .. })),
+                    "{lang:?}: {r:?}"
+                );
+            }
+        }
+        // Repeated lang within one item.
+        let mut it = item("a", "[0:0_1:0)");
+        it.tams.subtitle_flows = vec![sub(2, "swe"), sub(3, "eng"), sub(4, "swe")];
+        assert!(matches!(
+            pl(vec![it]).validate(),
+            Err(PlaylistError::InvalidSubtitleFlow { index: 2, .. })
+        ));
+        // Same lang on two items is fine.
+        let mut a = item("a", "[0:0_1:0)");
+        a.tams.subtitle_flows = vec![sub(2, "swe")];
+        let mut b = item("b", "[0:0_1:0)");
+        b.tams.subtitle_flows = vec![sub(3, "swe")];
+        assert!(pl(vec![a, b]).validate().is_ok());
+    }
+
+    #[test]
+    fn subtitle_flows_serde() {
+        let it = item("a", "[0:0_1:0)");
+        let v = serde_json::to_value(&it.tams).unwrap();
+        assert!(v.get("subtitle_flows").is_none(), "{v}");
+        let back: TamsRef = serde_json::from_value(v).unwrap();
+        assert!(back.subtitle_flows.is_empty());
+
+        let mut r = it.tams.clone();
+        r.subtitle_flows = vec![sub(2, "swe"), sub(3, "eng")];
+        let json = serde_json::to_string(&r).unwrap();
+        let parsed: TamsRef = serde_json::from_str(&json).unwrap();
+        assert_eq!(parsed, r);
+        assert_eq!(serde_json::to_string(&parsed).unwrap(), json);
+
+        let base = r#""store":"https://t.example","flow_id":"00000000-0000-0000-0000-000000000001","timerange":"[0:0_1:0)""#;
+        for bad in [
+            r#"[{"flow_id":"00000000-0000-0000-0000-000000000002"}]"#,
+            r#"[{"lang":"swe"}]"#,
+        ] {
+            let s = format!(r#"{{{base},"subtitle_flows":{bad}}}"#);
+            assert!(serde_json::from_str::<TamsRef>(&s).is_err(), "{s}");
+        }
+        let s = format!(
+            r#"{{{base},"subtitle_flows":[{{"flow_id":"00000000-0000-0000-0000-000000000002","lang":"swe"}}]}}"#
+        );
+        let ok: TamsRef = serde_json::from_str(&s).unwrap();
+        assert_eq!(ok.subtitle_flows, vec![sub(2, "swe")]);
     }
 }

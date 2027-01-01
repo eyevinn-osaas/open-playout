@@ -82,6 +82,8 @@ with `playout-server play --file clip.ts --srt-uri ... [--loop]` (clip must matc
 
 - `timerange` is a TAMS timerange (`sec:nanosec`, exact integer arithmetic). An open end (`"[0:0_"`) or `live_edge`
   makes a **live item**, which needs a `duration_ms` budget.
+- `tams.subtitle_flows` (optional): `[{"flow_id": "<uuid>", "lang": "swe"}]`, DVB-TTML subtitle flows with an ISO 639-2
+  language code (3 lowercase letters, unique per item). Validated but not output yet (see Limits).
 - Items without `start_time` follow the previous item; with `start_time` (RFC 3339) they are hard-timed. On overrun
   the previous item is cut by default (`PLAYOUT_HARD_TIME_OVERRUN`: `cut`, `extend`, `skip_next`, or per item
   `on_overrun`); an underrun is filled with black.
@@ -194,6 +196,7 @@ Pass sensitive options as `{{secrets.NAME}}` references. The image publishes no 
 - Program format defaults to 1280x720@25, 48 kHz stereo; there is no scaling, frame-rate or audio conversion, so media
   must be prepared in that format. Other formats via `PLAYOUT_FORMAT` have had little testing.
 - No separate audio flows (`audio_flows` is rejected); only MPEG-TS (H.264/AAC) and the gateway's muxed multi flows.
+- `subtitle_flows` is accepted and validated, but no subtitle PID is output yet (issue #37).
 - No persistence: edits are lost on restart, and the initial playlist must be supplied again. A restarted instance comes back with its initial playlist (it keeps no state; `/status` reports
   it as `playlist_source`), and `timeline_origin_unix_ns` in `/status` changes on every new process.
 - WHEP: ICE restart is not supported (501); the first viewer starts the monitor encoders (resource growth while

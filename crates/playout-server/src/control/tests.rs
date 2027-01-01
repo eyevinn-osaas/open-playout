@@ -617,6 +617,43 @@ async fn preflight_errors_map_to_item_gone_and_unsupported() {
 }
 
 #[tokio::test]
+async fn subtitle_flows_validated_not_unsupported() {
+    let ctl = Fake::new(&[("A", 30), ("B", 30), ("C", 30)]);
+    let a = || app_with(None, ctl.clone());
+    let with_subs = |lang: &str| {
+        let mut it = item_json("E", 30);
+        it["tams"]["subtitle_flows"] = serde_json::json!([
+            {"flow_id": "00000000-0000-0000-0000-000000000003", "lang": lang}
+        ]);
+        body(serde_json::json!({"op":"replace_item","item_id":"C","item":it}))
+    };
+    let (s, v, _, _) = call_h(
+        a(),
+        "PATCH",
+        "/playlist",
+        None,
+        &[("if-match", "1")],
+        with_subs("SV"),
+    )
+    .await;
+    assert_eq!(
+        (s, v["code"].as_str()),
+        (StatusCode::UNPROCESSABLE_ENTITY, Some("invalid_playlist"))
+    );
+    let (s, v, _, _) = call_h(
+        a(),
+        "PATCH",
+        "/playlist",
+        None,
+        &[("if-match", "1")],
+        with_subs("swe"),
+    )
+    .await;
+    assert!(s.is_success(), "{s} {v}");
+    assert_ne!(v["code"].as_str(), Some("unsupported"));
+}
+
+#[tokio::test]
 async fn status_and_events() {
     let ctl = Fake::new(&[("A", 30), ("B", 30)]);
     ctl.set_now(3);

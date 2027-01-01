@@ -1118,6 +1118,13 @@ fn make_open<R: ClipResolver>(
             fallback: Duration::from_secs(2),
         };
         tracing::info!(item = %item_id, "resolving playlist item");
+        if !item.tams.subtitle_flows.is_empty() {
+            tracing::warn!(
+                item = %item_id,
+                count = item.tams.subtitle_flows.len(),
+                "subtitle_flows is set but subtitles are not emitted yet (#37); ignoring"
+            );
+        }
         let resolved = handle.block_on(async {
             match tokio::time::timeout(cfg.resolve_timeout, resolver.resolve(&item)).await {
                 Ok(r) => r,

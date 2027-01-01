@@ -1433,6 +1433,28 @@
             },
             "description": "Unsupported in M3 (422 unsupported)."
           },
+          "subtitle_flows": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "flow_id",
+                "lang"
+              ],
+              "properties": {
+                "flow_id": {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                "lang": {
+                  "type": "string",
+                  "pattern": "^[a-z]{3}$",
+                  "description": "ISO 639-2 language code, unique within the item."
+                }
+              }
+            },
+            "description": "DVB-TTML subtitle flows (EN 303 560); accepted and validated, not yet emitted (#37)."
+          },
           "timerange": {
             "type": "string",
             "example": "[0:0_10:0)",
