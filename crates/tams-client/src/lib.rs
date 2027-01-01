@@ -6,6 +6,9 @@
 //! - [`TamsClient::get_flow`], [`TamsClient::list_segments`] (paging, `get_urls`,
 //!   `ts_offset`, `object_timerange`, long-poll), [`TamsClient::refresh_segment`]
 //!   (renew expired presigned URLs), [`TamsClient::fetch_object`].
+//! - [`TamsClient::fetch_ttml_segments`]: TTML subtitle data flow check, listing and
+//!   object fetch for one `subtitle_flows` entry; [`TamsClient::fetch_segment_object`]
+//!   (presigned fetch with URL renewal on expiry).
 //! - [`timerange`]: exact integer-nanosecond TAI timestamp/timerange parsing and arithmetic.
 //!
 //! Security properties (ADR 0001 §14): credentials go only to the gateway origin
@@ -26,6 +29,7 @@ pub mod error;
 pub mod model;
 mod resolve;
 pub mod secret;
+mod subtitles;
 pub mod timerange;
 mod window;
 
@@ -39,9 +43,10 @@ pub use model::{
     presigned_expiry, EssenceParameters, Flow, FlowKind, PageToken, SegmentPage, SegmentQuery,
 };
 pub use secret::{redact_url, Secret};
+pub use subtitles::{check_ttml_flow, TtmlSegment, MAX_TTML_BYTES, TTML_MIME};
 pub use timerange::{format_timestamp, parse_timestamp, TimeRange, TimeRangeError, NS_PER_SEC};
 
 // Re-export the shared contract types for convenience.
 pub use playout_core::{
-    FlowFormat, MediaSegment, Preflight, ResolvedClip, ResolvedWindow, WindowRequest,
+    FlowFormat, MediaSegment, Preflight, ResolvedClip, ResolvedWindow, SubtitleFlow, WindowRequest,
 };
